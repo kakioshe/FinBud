@@ -5,6 +5,7 @@ import worker from './dist/server/index.js'
 const db=new DatabaseSync(':memory:')
 db.exec(readFileSync('drizzle/0000_finbud.sql','utf8'))
 db.exec(readFileSync('drizzle/0001_savers.sql','utf8'))
+db.exec(readFileSync('drizzle/0002_budgets.sql','utf8'))
 const DB={prepare:sql=>({bind:(...v)=>({run:()=>db.prepare(sql).run(...v),all:()=>({results:db.prepare(sql).all(...v)}),first:()=>db.prepare(sql).get(...v)})}),batch:ops=>{db.exec('BEGIN');try{ops.forEach(x=>x.run());db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}}}
 const call=(path,user,data)=>worker.fetch(new Request('https://example.invalid'+path,{headers:{'content-type':'application/json',...(user?{'oai-authenticated-user-id':user}:{})},method:data?'POST':'GET',body:data?JSON.stringify(data):undefined}),{DB})
 for(const path of ['/','/live','/mcp'])assert.equal((await call(path,null,path==='/mcp'?{}:undefined)).status,401)
@@ -40,7 +41,7 @@ const report=JSON.parse((await (await call('/mcp','test',{jsonrpc:'2.0',id:1,met
 assert(report.statusCountsMatch&&report.held===2&&report.settled===1&&report.linkedTransferRows===1&&!JSON.stringify(report).includes('test1'))
 console.log('Isolated summary, routing, escaping, transfer and ownership checks passed')
 assert.equal(home,await (await call('/live','test')).text())
-for(const path of ['/live/budgets','/live/upcoming','/live/insights']){
+for(const path of ['/live/upcoming','/live/insights']){
  assert.equal((await call(path,null)).status,401)
  const page=await (await call(path,'test')).text()
  assert(page.includes('unavailable')&&!page.includes('Everyday'))
@@ -94,3 +95,20 @@ assert(!(await (await call(route,'other')).text()).includes('$223.45'))
 await save({...saverRow,ownership:'INDIVIDUAL'})
 assert(!(await savingsPage()).includes('<progress'))
 console.log('Saver auth, isolation, duplicate update, ownership and total passed')
+const budgetPath='/live/budgets'
+const budgetPage=async(scope='JOINT',month='2026-04')=>(await call(budgetPath+'?month='+month+'&scope='+scope,'test')).text()
+const origin='https://example.invalid'
+const postLimit=(changes={},site=origin,user='test')=>worker.fetch(new Request(origin+budgetPath,{method:'POST',headers:{origin:site,'oai-authenticated-user-id':user},body:new URLSearchParams({month:'2026-04',scope:'JOINT',category:'Uncategorised',amount:'10.00',...changes})}),{DB})
+assert.equal((await call(budgetPath,null)).status,401)
+assert.match(await budgetPage(),/No limits/)
+assert.equal((await postLimit({},'https://other.invalid')).status,403)
+assert.equal((await postLimit({},origin,'other')).status,400)
+for(const invalid of [{amount:'0'},{amount:'2.002'},{amount:'-1'},{scope:'ALL'},{month:'2026-13'},{category:''}])assert.equal((await postLimit(invalid)).status,400)
+for(const amount of ['10','10','2.50'])assert.equal((await postLimit({amount})).status,303)
+assert.equal(db.prepare('SELECT count(*) n FROM budgets').get().n,1)
+assert.match(await budgetPage(),/Partial imports.*\$3\.01 settled · \$0\.51 over · \$2\.01 pending/s)
+assert.match(await budgetPage('INDIVIDUAL'),/No limits/)
+assert.match(await budgetPage('JOINT','2026-05'),/No imported activity/)
+assert.equal((await postLimit({scope:'INDIVIDUAL'})).status,303)
+assert.match(await budgetPage('INDIVIDUAL'),/\$0\.00 settled · \$10\.00 left/)
+console.log('Budgets: access, scope, validation, upserts, coverage, transfers and pending passed')

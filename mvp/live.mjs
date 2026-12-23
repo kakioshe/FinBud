@@ -20,18 +20,19 @@ const planning={
  '/live/upcoming':['Upcoming','Scheduled bills are unavailable. Pending transactions show card holds already recorded by the bank.'],
  '/live/insights':['Monthly review','Monthly comparisons are unavailable. Overview shows all imported dates together.']
 }
-async function live(db,user,path){
+async function live(db,user,path,q){
+ const budgets=path=='/live/budgets'
  const activity=path==='/live/transactions'
  const savings=path==='/live/savers'
- const future=!savings&&planning[path]
+ const future=!budgets&&!savings&&planning[path]
  const s=future?{}:await summary(db,user)
- const title=future?future[0]:savings?'Savings':activity?'Transactions':'Overview'
+ const title=budgets?'Budgets':future?future[0]:savings?'Savings':activity?'Transactions':'Overview'
  const latest=[s.newestBalance,s.transactionAsOf].filter(Boolean).sort().at(-1)
  const start=s.transactions?local(s.earliest):'',end=s.transactions?local(s.latest):''
- const coverage=!savings&&!activity&&s.transactions?'<p>'+start+(start===end?'':' – '+end)+' · Partial history</p>':''
+ const coverage=!budgets&&!savings&&!activity&&s.transactions?'<p>'+start+(start===end?'':' – '+end)+' · Partial history</p>':''
  const method='<details class=method><summary>About these totals</summary><p>Amounts in AUD. Only imported debits are included. Pending holds are separate. Linked transfers and credits are excluded. Dates use Brisbane time. Older balances are more than two hours behind the latest snapshot.</p></details>'
  let body=''
- if(future){body='<section class=empty>'+future[1]+'</section>'}else if(savings){
+ if(budgets){body=await budgetView(db,user,q)}else if(future){body='<section class=empty>'+future[1]+'</section>'}else if(savings){
  const {results}=await db.prepare(`SELECT a.name,a.balance,a.ownership,m.goalAmount,m.goalDate,m.autoTransferEnabled,m.autoTransferPaused
  FROM accounts a LEFT JOIN saver_metadata m ON a.owner=m.owner AND a.id=m.accountId AND a.ownership=m.ownership
  WHERE a.owner=? AND a.type='SAVER' ORDER BY a.balance DESC,a.name`).bind(user).all()
@@ -82,6 +83,7 @@ async function live(db,user,path){
  article{background:linear-gradient(120deg,#064841,#08756a)}article small,strong{color:#fff5db}p,small{color:#536963}section{border:1px solid #ede9dd}a,summary,nav a{color:#315d57}nav{background:#efece1}nav [aria-current=page],nav details:has([aria-current=page]) summary{color:#06534b;background:#ccefe1;border-radius:14px}
  nav>a,nav summary{display:flex;justify-content:center;align-items:center;gap:6px;list-style:none}nav summary::-webkit-details-marker{display:none}nav svg{width:21px;height:21px}nav details div{z-index:2}
  @media(max-width:700px){body{padding-bottom:calc(110px + env(safe-area-inset-bottom))}h1{margin-top:22px}nav{position:fixed;inset:auto 0 0;z-index:5;margin:0;background:#fffef9;border-top:1px solid #e7e6dc;border-radius:0;padding:7px 4px calc(7px + env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(4,1fr)}nav>a,nav summary{font-size:13px;flex-direction:column;gap:3px;padding:7px 0}nav details div{bottom:calc(100% + 14px);right:5px}nav svg{width:23px;height:23px}header b{font-size:19px}header img{width:32px;height:32px}}
+ .limits{padding:14px}.limits form{display:flex;flex-wrap:wrap;gap:7px;margin:8px 0}.limits :is(input,select,label,button){min-width:0;max-width:100%;flex:1 1 115px;font-size:16px}.limits button{background:#075951;color:white;border:none;border-radius:12px;min-height:44px}.limits label{flex-basis:100%}.limits summary{color:#075951}.limits input[type=hidden]{display:none}
  .split{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;overflow-wrap:anywhere;font-size:16px}.pot{padding:14px 0}.pot+.pot{border-top:1px solid #ede9dd}.pot progress{width:100%;height:10px;accent-color:#08756a}article strong{overflow-wrap:anywhere}
  .day h2{font-size:15px;color:#365f59;margin:15px 2px 6px}.day .row{padding:11px 0;font-size:15px}.day section{padding:0 12px}.day small{font-size:13px;margin-top:2px}.day .hold{background:#fff0ce;color:#854d02;padding:2px 7px;border-radius:7px;width:fit-content;margin-left:auto}.day .right{flex-shrink:0}.day .purple{color:#5261a2}#count:empty{display:none}.tools+.method summary{padding:3px 0}h1{margin-bottom:12px}
  </style><header><b><img src="/nest-192.png" alt="" width=38 height=38>PocketNest</b><small>${latest?'Synced '+stamp(latest)+' AEST':'Private'}</small></header>
@@ -90,7 +92,7 @@ async function live(db,user,path){
  <h1>${title}</h1>${future?body:!s.accounts?'<section class=empty>No imports yet. Your accounts will appear after the first successful sync.</section>':
  coverage+(activity&&!s.transactions?'<section class=empty>Waiting for transaction history. Account balances are available on Overview.</section>':body)}
  <script>
- const input=document.querySelector('input')
+ const input=document.querySelector('input[type=search]')
  if(input){
  const [scope,kind]=document.querySelectorAll('select'),rows=[...document.querySelectorAll('.row')]
  function filter(){
@@ -108,4 +110,43 @@ async function live(db,user,path){
  addEventListener('pagehide',()=>document.body.replaceChildren())
  addEventListener('pageshow',e=>{if(e.persisted)location.reload()})
  </script></html>`
+}
+
+const validMonth=m=>/^20\d\d-(0[1-9]|1[0-2])$/.test(m)
+const scopes={INDIVIDUAL:'Personal',JOINT:'Shared · 2Up'}
+async function saveBudget(req,db,user){
+ const url=new URL(req.url)
+ if(req.headers.get('origin')!==url.origin||req.headers.get('content-type')?.split(';')[0]!=='application/x-www-form-urlencoded')return reply({},403)
+ const raw=await req.text()
+ const data=new URLSearchParams(raw)
+ const [month,scope,category,amount]=['month','scope','category','amount'].map(k=>data.get(k)?.trim()||'')
+ if(raw.length>2048||data.size!==4||!validMonth(month)||!Object.hasOwn(scopes,scope)||!valid(str,category)||/[<>"&]/.test(category)||!/^\d{1,8}(?:\.\d{1,2})?$/.test(amount))return reply({error:'Check month, category and AUD amount.'},400)
+ const [whole,part='']=amount.split('.')
+ const cents=Number(whole)*100+Number(part.padEnd(2,'0'))
+ if(!cents||!await db.prepare('SELECT 1 FROM accounts WHERE owner=? AND ownership=? LIMIT 1').bind(user,scope).first())return reply({error:'Choose an available account group and a positive amount.'},400)
+ await db.prepare('INSERT INTO budgets(owner,month,scope,category,cents) VALUES(?,?,?,?,?) ON CONFLICT(owner,month,scope,category) DO UPDATE SET cents=excluded.cents').bind(user,month,scope,category,cents).run()
+ return new Response(null,{status:303,headers:{...headers,location:'/live/budgets?month='+month+'&scope='+scope}})
+}
+async function budgetView(db,user,q){
+ const month=validMonth(q.get('month'))?q.get('month'):new Date(Date.now()+36000000).toISOString().slice(0,7)
+ const {results:groups}=await db.prepare('SELECT DISTINCT ownership FROM accounts WHERE owner=? ORDER BY ownership').bind(user).all()
+ if(!groups.length)return ''
+ const scope=groups.find(g=>g.ownership===q.get('scope'))?.ownership||groups[0].ownership
+ const {results:plans}=await db.prepare('SELECT category,cents FROM budgets WHERE owner=? AND month=? AND scope=? ORDER BY category').bind(user,month,scope).all()
+ const {results:rows}=await db.prepare(`SELECT coalesce(nullif(trim(e.category),''),'Uncategorised') COLLATE NOCASE AS label,
+ min(e.createdAt) AS first,max(e.createdAt) AS last,
+ sum(CASE WHEN e.amount<0 AND e.transferAccountId IS NULL AND e.status='SETTLED' THEN -e.amount ELSE 0 END) AS spent,
+ sum(CASE WHEN e.amount<0 AND e.transferAccountId IS NULL AND e.status='HELD' THEN -e.amount ELSE 0 END) AS held
+ FROM entries e JOIN accounts a ON a.owner=e.owner AND a.id=e.accountId
+ WHERE e.owner=? AND a.ownership=? AND strftime('%Y-%m',e.createdAt,'+10 hours')=? GROUP BY label ORDER BY spent DESC`).bind(user,scope,month).all()
+ const coverage=rows.length?'Partial imports · '+local(rows.map(r=>r.first).sort()[0])+' – '+local(rows.map(r=>r.last).sort().at(-1)):'No imported activity this month'
+ const field=(name,value)=>'<input type=hidden name="'+name+'" value="'+esc(value).replaceAll('"','&quot;')+'">'
+ const editor=p=>'<details><summary>'+(p?'Edit limit':'+ Add or update a limit')+'</summary><form method=post autocomplete=off action="/live/budgets">'+field('month',month)+field('scope',scope)+(p?field('category',p.category):'<label>Category<input required maxlength=96 name=category list=categories></label>')+'<label>Monthly limit · AUD<input required inputmode=decimal name=amount type=number min=0.01 max=99999999.99 step=0.01 value="'+(p?(p.cents/100).toFixed(2):'')+'"></label><button>Save · '+scopes[scope]+' · '+month+'</button></form></details>'
+ let html='<section class=limits><form><input type=month required aria-label="Month" name=month value="'+month+'"><select aria-label="Account group" name=scope>'+groups.map(g=>'<option value="'+g.ownership+'" '+(scope===g.ownership?'selected':'')+'>'+scopes[g.ownership]+'</option>').join('')+'</select><button>View</button></form><small>'+coverage+' · Brisbane</small><datalist id=categories>'+rows.map(r=>'<option>'+esc(r.label)+'</option>').join('')+'</datalist>'+editor(null)
+ if(!plans.length)html+='<p>No limits for this month.</p>'
+ for(const p of plans){
+  const {spent=0,held=0}=rows.find(r=>r.label.toLowerCase()===p.category.toLowerCase())||{}
+  html+='<div class=pot><div class=split><b>'+esc(p.category)+'</b><b>'+cash(p.cents)+'</b></div>'+(rows.length?'<progress aria-label="Limit used" max="'+p.cents+'" value="'+Math.min(p.cents,spent)+'"></progress><small>'+cash(spent)+' settled · '+cash(Math.abs(p.cents-spent))+(spent>p.cents?' over':' left')+(held?' · '+cash(held)+' pending':'')+'</small>':'<small>Awaiting activity</small>')+editor(p)+'</div>'
+ }
+ return html+'</section><small>Imported debits only. Pending amounts and linked transfers don’t reduce the limit.</small>'
 }

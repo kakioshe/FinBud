@@ -27,7 +27,7 @@ function statement(db,owner,s,x){
  const sql='INSERT INTO '+table+'(owner,'+cols.join(',')+') VALUES (?,'+cols.map(()=>'?').join(',')+') ON CONFLICT(owner,id) DO UPDATE SET '+update+' WHERE excluded.asOf>='+table+'.asOf'+guard;
  return db.prepare(sql).bind(owner,...cols.map(k=>typeof x[k]==='boolean'?Number(x[k]):x[k]&&s.properties[k]===date?new Date(x[k]).toISOString():k==='settledAt'&&x[k]?new Date(x[k]).toISOString():x[k]))
 }
-const headers={'cache-control':'private, no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; manifest-src 'self'; img-src 'self' data:; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"};
+const headers={'cache-control':'private, no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; manifest-src 'self'; img-src 'self' data:; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"};
 const reply=(x,status=200)=>Response.json(x,{status,headers});
 export default {async fetch(req,env){
  const owner=req.headers.get('oai-authenticated-user-id')?.trim(),path=new URL(req.url).pathname;
@@ -39,9 +39,10 @@ export default {async fetch(req,env){
  if(!owner)return reply({error:'Unauthorized'},401);
  try{
  if(req.method==='GET'&&['/','/live','/live/transactions',...Object.keys(planning)].includes(path)){
-  try{return new Response(await live(env.DB,owner,path),{headers:{...headers,'content-type':'text/html; charset=utf-8'}})}
+  try{return new Response(await live(env.DB,owner,path,new URL(req.url).searchParams),{headers:{...headers,'content-type':'text/html; charset=utf-8'}})}
   catch{return new Response('Private accounts are temporarily unavailable. Please reload shortly.',{status:503,headers})}
  }
+ if(path==='/live/budgets'&&req.method==='POST')return await saveBudget(req,env.DB,owner)
  if(path!=='/mcp'||req.method!=='POST')return reply({},404);
  if(req.headers.has('origin')||req.headers.get('content-type')?.split(';')[0]!=='application/json')return reply({},403);
  const raw=await req.text();if(raw.length>65536)return reply({},413);
