@@ -16,12 +16,40 @@ async function summary(db,user){
 }
 const planning={
  '/live/budgets':['Budgets','Monthly limits are unavailable. Check settled debits on Overview or review individual purchases in Transactions.'],
+ '/live/plan':['Plan'],
  '/live/forecast':['Cash flow'],
  '/live/savers':['Savings'],
  '/live/meals':['Meals & pantry'],
  '/live/groceries':['Groceries'],
  '/live/upcoming':['Upcoming','Scheduled bills are unavailable. Pending transactions show card holds already recorded by the bank.'],
  '/live/insights':['Monthly review','Monthly comparisons are unavailable. Overview shows all imported dates together.']
+}
+const primary=[
+ ['/','Home','M3 10L12 3L21 10V21H15V14H9V21H3Z'],
+ ['/live/transactions','Spending','M3 7H20M16 3L20 7L16 11M21 17H4M8 13L4 17L8 21'],
+ ['/live/budgets','Budget','M10 3A9 9 0 1 0 21 14H10ZM14 2V10H22A9 9 0 0 0 14 2Z'],
+ ['/live/plan','Plan','M4 5H20V21H4ZM8 3V7M16 3V7M4 10H20M8 15L11 18L16 13']
+]
+const destinations=[
+ ['savers','Savings','M3 9H21L12 3ZM5 12V18M12 12V18M19 12V18M3 21H21'],
+ ['upcoming','Upcoming','M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12M12 7V12L16 14'],
+ ['insights','Monthly review','M4 4V20H21M8 15V11M13 15V6M18 15V9'],
+ ['groceries','Groceries','M3 4H6L9 16H19L22 8H7M10 20H11M18 20H19'],
+ ['forecast','Cash flow','M3 17L10 10L14 14L21 6M14 6H21V13'],
+ ['meals','Meals &amp; pantry','M4 3V9Q8 13 12 9V3M8 3V21M20 21V3Q15 6 16 14H20']
+]
+function shellLinks(path){
+ const active=path==='/live'?'/':path==='/live/insights'?'/live/transactions':primary.some(([u])=>u===path)?path:'/live/plan'
+ const tabs=primary.map(([url,label,d])=>'<a href="'+url+'"'+(active===url?' aria-current="page"':'')+'>'+glyph(d)+label+'</a>').join('')
+ const shortcuts=active==='/'?'<div class=quick role=group aria-label="Shortcuts">'+destinations.slice(0,4).map(([url,label,d])=>'<a href="/live/'+url+'">'+glyph(d)+(url==='insights'?'Review':label)+'</a>').join('')+'</div>':''
+ return '<nav aria-label="Main">'+tabs+'</nav>'+shortcuts
+}
+function planMenu(){
+ const group=(name,keys)=>'<h2>'+name+'</h2>'+keys.map(key=>{
+  const [url,label,d]=destinations.find(([u])=>u===key)
+  return '<a class=destination href="/live/'+url+'">'+glyph(d)+label+glyph('M9 6L15 12L9 18')+'</a>'
+ }).join('')
+ return group('Money',['forecast','savers','upcoming','insights'])+group('Household',['groceries','meals'])
 }
 async function live(db,user,path,q){
  const review=path==='/live/insights'
@@ -40,7 +68,7 @@ async function live(db,user,path,q){
  const coverage=!budgets&&!savings&&!activity&&s.transactions?'<p>'+start+(start===end?'':' – '+end)+' · Partial history</p>':''
  const method='<details class=method><summary>About these totals</summary><p>Amounts in AUD. Only imported debits are included. Pending holds are separate. Linked transfers and credits are excluded. Dates use Brisbane time. Older balances are more than two hours behind the latest snapshot.</p></details>'
  let body=''
- if(path==='/live/forecast'){body=await forecastPage(db,user,q)}else if(path==='/live/meals'){body=await mealPage(db,user,q)}else if(path==='/live/groceries'){body=await groceryView(db,user,q)}else if(budgets){body=await budgetView(db,user,q,review)}else if(path==='/live/upcoming'){body=await upcomingView(db,user,q)}else if(future){body='<section class=empty>'+future[1]+'</section>'}else if(savings){
+ if(path==='/live/plan'){body=planMenu()}else if(path==='/live/forecast'){body=await forecastPage(db,user,q)}else if(path==='/live/meals'){body=await mealPage(db,user,q)}else if(path==='/live/groceries'){body=await groceryView(db,user,q)}else if(budgets){body=await budgetView(db,user,q,review)}else if(path==='/live/upcoming'){body=await upcomingView(db,user,q)}else if(future){body='<section class=empty>'+future[1]+'</section>'}else if(savings){
  const {results}=await db.prepare(`SELECT a.name,a.balance,a.ownership,m.goalAmount,m.goalDate,m.autoTransferEnabled,m.autoTransferPaused
  FROM accounts a LEFT JOIN saver_metadata m ON a.owner=m.owner AND a.id=m.accountId AND a.ownership=m.ownership
  WHERE a.owner=? AND a.type='SAVER' ORDER BY a.balance DESC,a.name`).bind(user).all()
@@ -85,21 +113,30 @@ async function live(db,user,path,q){
 
  }
  return `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#075951"><meta name="apple-mobile-web-app-title" content="PocketNest"><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="icon" href="/nest-192.png"><link rel="apple-touch-icon" href="/nest-180.png"><title>PocketNest · ${title}</title><style>
- *{box-sizing:border-box}body{margin:auto;padding:22px 4% 60px;max-width:800px;background:#f5f6fb;color:#20213d;font:16px/1.45 system-ui;font-variant-numeric:tabular-nums}header,nav,.tools,.row{display:flex;gap:9px;justify-content:space-between;align-items:center}header b{font-size:21px}a{color:#5840bf;font-weight:600;text-decoration:none;font-size:14px}nav{margin:20px 0;background:#e7e8f4;padding:5px;border-radius:14px}nav a{flex:1;text-align:center;padding:11px 0;color:#515570}nav [aria-current=page]{background:white;border-radius:10px;color:#563ac0}h1{font-size:28px;letter-spacing:-1px;margin:16px 0 4px}h2{font-size:19px;margin:22px 0 8px}small,p{display:block;color:#595f78;font-size:14px}p{margin:6px 0 14px}article,section{background:white;border-radius:18px;padding:0 16px}article{background:linear-gradient(115deg,#28244e,#49358d);color:white;padding:22px}article small{color:#dcd9fd}strong{display:block;font-size:32px;color:#baf3d6;margin:5px 0}.row{padding:15px 0;overflow-wrap:anywhere;border-bottom:1px solid #eceef4}.row:last-child{border:none}.row>div:first-child{flex:1;min-width:0}.row>:last-child{max-width:45%;text-align:right}.green{color:#087151}.purple{color:#6944bd}[hidden]{display:none}input,select{width:100%;min-width:0;padding:12px;border:1px solid #d6d8e6;background:white;border-radius:12px;font:inherit;color:inherit}.tools{margin:9px 0}select{font-size:14px}footer{margin-top:24px}
- .empty{padding:20px;line-height:1.65}details{position:relative}summary{cursor:pointer;color:#504095;font-size:14px;font-weight:600;padding:10px 6px}details div{position:absolute;right:0;width:190px;background:white;padding:6px;box-shadow:0 6px 22px #25294a20;border-radius:12px}details a{display:block;text-align:left;padding:12px}details a:hover{background:#f3f1ff}nav{gap:2px}nav>a{min-width:0}nav>a:nth-child(2){flex:1.25}header small{color:#076752}#count{min-height:20px}
- .method summary{width:fit-content;padding:10px 0}header small{font-size:13px;text-align:right}nav{margin-bottom:14px}h1{margin-top:0} body{background:#fffbf1;color:#173733;padding-top:calc(18px + env(safe-area-inset-top))}header b{display:flex;align-items:center;gap:7px;color:#075951;letter-spacing:-.7px}header img{border-radius:10px}header small{max-width:47%}
- article{background:linear-gradient(120deg,#064841,#08756a)}article small,strong{color:#fff5db}p,small{color:#536963}section{border:1px solid #ede9dd}a,summary,nav a{color:#315d57}nav{background:#efece1}nav [aria-current=page],nav details:has([aria-current=page]) summary{color:#06534b;background:#ccefe1;border-radius:14px}
- nav>a,nav summary{display:flex;justify-content:center;align-items:center;gap:6px;list-style:none}nav summary::-webkit-details-marker{display:none}nav svg{width:21px;height:21px}nav details div{z-index:2}
- @media(max-width:700px){body{padding-bottom:calc(110px + env(safe-area-inset-bottom))}h1{margin-top:22px}nav{position:fixed;inset:auto 0 0;z-index:5;margin:0;background:#fffef9;border-top:1px solid #e7e6dc;border-radius:0;padding:7px 4px calc(7px + env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(4,1fr)}nav>a,nav summary{font-size:13px;flex-direction:column;gap:3px;padding:7px 0}nav details div{bottom:calc(100% + 14px);right:5px}nav svg{width:23px;height:23px}header b{font-size:19px}header img{width:32px;height:32px}}
- .limits{padding:14px}.limits form{display:flex;flex-wrap:wrap;gap:7px;margin:8px 0}.limits :is(input,select,label,button){min-width:0;max-width:100%;flex:1 1 115px;font-size:16px}.limits button{background:#075951;color:white;border:none;border-radius:12px;min-height:44px}.limits label{flex-basis:100%}.limits summary{color:#075951}.limits input[type=hidden]{display:none}
- .split{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;overflow-wrap:anywhere;font-size:16px}.pot{padding:14px 0}.pot+.pot{border-top:1px solid #ede9dd}.pot progress{width:100%;height:10px;accent-color:#08756a}article strong{overflow-wrap:anywhere}
- .day h2{font-size:15px;color:#365f59;margin:15px 2px 6px}.day .row{padding:11px 0;font-size:15px}.day section{padding:0 12px}.day small{font-size:13px;margin-top:2px}.day .hold{background:#fff0ce;color:#854d02;padding:2px 7px;border-radius:7px;width:fit-content;margin-left:auto}.day .right{flex-shrink:0}.day .purple{color:#5261a2}#count:empty{display:none}.tools+.method summary{padding:3px 0}h1{margin-bottom:12px}
+ *{box-sizing:border-box}html{background:#f4f6f7;color:#17252d;font:16px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums;scroll-padding-bottom:110px}
+ body{max-width:820px;margin:auto;padding:calc(16px + env(safe-area-inset-top)) max(16px,4%,env(safe-area-inset-right)) 60px max(16px,4%,env(safe-area-inset-left))}
+ header,header b,.row,.tools,.destination,nav a,.quick a{display:flex;align-items:center;gap:10px}
+ header,.row,.tools{justify-content:space-between}header b{font-size:19px;letter-spacing:-.7px}header img{border-radius:10px;width:32px;height:32px}header small{max-width:48%;text-align:right;font-size:12px}
+ a,summary{color:#00685f;text-decoration:none;font-weight:600;font-size:15px}summary,button{cursor:pointer;min-height:44px;padding:11px 0}button{font:inherit}a:focus-visible,:focus-visible{outline:3px solid #00746c;outline-offset:3px}
+ nav,.quick{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:20px 0;border-bottom:1px solid #ced8dc}
+ nav a,.quick a{justify-content:center;color:#475964;min-height:52px}svg{width:22px;height:22px;flex:none}
+ nav a[aria-current]{color:#00685f;font-weight:750;box-shadow:inset 0 -3px #008478}
+ .quick{margin:18px 0 0;padding-bottom:14px}.quick a{flex-direction:column;gap:6px;font-size:clamp(12px,3vw,14px)}.quick svg{color:#00776c}
+ .destination{min-height:58px;font-size:16px;color:inherit;gap:16px;border-bottom:1px solid #d8e0e3}.destination svg{color:#00776c}.destination svg:last-child{margin-left:auto;width:17px;color:#54656d}
+ h1{font-size:clamp(27px,5vw,34px);letter-spacing:-1.2px;margin:22px 0 10px}h2{font-size:18px;margin:22px 0 6px;letter-spacing:-.35px}
+ small,p{display:block;color:#4c5e68;font-size:14px}p{margin:6px 0 14px}article{border-block:1px solid #ced8dc;padding:16px 0;margin:14px 0}strong{display:block;font-size:clamp(32px,7vw,44px);letter-spacing:-1.4px;color:#00685f;margin:2px 0}
+ .row{padding:14px 0;overflow-wrap:anywhere;border-bottom:1px solid #d8e0e3}.row>div:first-child{flex:1;min-width:0}.row>:last-child{max-width:45%;text-align:right}.green{color:#00685f}.purple{color:#465978}[hidden]{display:none}
+ input,select{width:100%;min-width:0;padding:11px;border:1px solid #b9c7cb;background:#fafbfc;border-radius:10px;font:inherit;color:inherit;min-height:44px}.tools{margin:9px 0}footer{margin-top:24px}.empty{padding:18px 0;line-height:1.6}.method summary{width:fit-content}
+ @media(max-width:700px){body{padding-bottom:calc(100px + env(safe-area-inset-bottom))}nav{position:fixed;inset:auto 0 0;z-index:5;margin:0;background:#f4f6f7;border-top:1px solid #ced8dc;border-bottom:none;padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}nav a{font-size:13px;flex-direction:column;gap:4px;min-height:65px}nav a[aria-current]{box-shadow:inset 0 3px #008478}}
+ .limits{padding:10px 0}.limits form{display:flex;flex-wrap:wrap;gap:7px;margin:8px 0}.limits :is(input,select,label,button){min-width:0;max-width:100%;flex:1 1 115px;font-size:16px}.limits button{background:#075951;color:white;border:none;border-radius:12px;min-height:44px}.limits label{flex-basis:100%}.limits summary{color:#075951}.limits input[type=hidden]{display:none}
+ .split{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;overflow-wrap:anywhere;font-size:16px}.pot{padding:14px 0}.pot+.pot{border-top:1px solid #d8e0e3}.pot progress{width:100%;height:10px;accent-color:#08756a}article strong{overflow-wrap:anywhere}
+ .day h2{font-size:15px;color:#365f59;margin:15px 2px 6px}.day .row{padding:11px 0;font-size:15px}.day section{padding:0}.day small{font-size:13px;margin-top:2px}.day .hold{background:#e4ebef;color:#405061;padding:2px 7px;border-radius:7px;width:fit-content;margin-left:auto}.day .right{flex-shrink:0}.day .purple{color:#5261a2}#count:empty{display:none}.tools+.method summary{padding:11px 0}h1{margin-bottom:12px}
  </style><header><b><img src="/nest-192.png" alt="" width=38 height=38>PocketNest</b><small>${latest?'Synced '+stamp(latest)+' AEST':'Private'}</small></header>
- <nav aria-label="Main">${[['/','Home','M3 10L12 3L21 10V21H15V14H9V21H3Z'],['/live/transactions','Activity','M4 6H20M4 12H15M4 18H18'],['/live/budgets','Budgets','M11 3A9 9 0 1 0 21 13H11ZM15 3V9H21Q20 4 15 3Z']].map(([url,label,d])=>'<a href="'+url+'" aria-current="'+((path==='/live'?'/':path)===url?'page':'false')+'">'+glyph(d)+label+'</a>').join('')}
- <details><summary>${glyph('M5 12h.1M12 12h.1M19 12h.1',4)}More</summary><div>${Object.entries(planning).slice(1).map(([url,[name]])=>'<a href="'+url+'" aria-current="'+(path===url?'page':'false')+'">'+name+'</a>').join('')}</div></details></nav>
+ ${shellLinks(path)}
+ <main>
  <h1>${title}</h1>${future?body:!s.accounts?'<section class=empty>No imports yet. Your accounts will appear after the first successful sync.</section>':
  coverage+(activity&&!s.transactions?'<section class=empty>Waiting for transaction history. Account balances are available on Overview.</section>':body)}
- <script>
+ </main><script>
  const input=document.querySelector('input[type=search]')
  if(input){
  const [scope,kind]=document.querySelectorAll('select'),rows=[...document.querySelectorAll('.row')]

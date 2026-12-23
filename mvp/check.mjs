@@ -259,3 +259,20 @@ assert(!(await juneText(june.replace('JOINT','INDIVIDUAL'))).includes('Possible 
 assert(!(await juneText(june,'other')).includes('Where to review spending'))
 assert(!(await juneText(june.replace('06','07'))).includes('Where to review spending'))
 console.log('Review prompts: observed overage, category share, matched billing periods, exclusions and isolation passed')
+const links=['/','/live/transactions','/live/budgets','/live/plan']
+const secondary=['forecast','savers','upcoming','insights','groceries','meals'].map(k=>'/live/'+k)
+const hub=await (await call('/live/plan','test')).text()
+for(const path of [...links,'/live',...secondary]){
+ const out=await call(path,'test')
+ assert.equal(out.status,200)
+ assert.equal((await call(path,null)).status,401)
+ const html=await out.text()
+ const nav=html.match(/<nav[^>]*>(.*?)<\/nav>/s)[1]
+ assert.deepEqual([...nav.matchAll(/href="([^"]+)"/g)].map(m=>m[1]),links)
+ assert.equal(nav.match(/aria-current="page"/g).length,1)
+ const active=path==='/live'?'/':path==='/live/insights'?links[1]:links.includes(path)?path:links[3]
+ assert(nav.includes('href="'+active+'" aria-current="page"')&&!nav.includes('More'))
+ if(secondary.includes(path))assert(hub.includes('href="'+path+'"'))
+}
+assert(home.includes('aria-label="Shortcuts"')&&home.includes('safe-area-inset-bottom'))
+console.log('Shell: root, aliases, 4 tabs, all 6 secondary destinations and denial passed')
