@@ -33,7 +33,7 @@ async function live(db,user,path,q){
  const coverage=!budgets&&!savings&&!activity&&s.transactions?'<p>'+start+(start===end?'':' – '+end)+' · Partial history</p>':''
  const method='<details class=method><summary>About these totals</summary><p>Amounts in AUD. Only imported debits are included. Pending holds are separate. Linked transfers and credits are excluded. Dates use Brisbane time. Older balances are more than two hours behind the latest snapshot.</p></details>'
  let body=''
- if(budgets){body=await budgetView(db,user,q,review)}else if(future){body='<section class=empty>'+future[1]+'</section>'}else if(savings){
+ if(budgets){body=await budgetView(db,user,q,review)}else if(path==='/live/upcoming'){body=await upcomingView(db,user,q)}else if(future){body='<section class=empty>'+future[1]+'</section>'}else if(savings){
  const {results}=await db.prepare(`SELECT a.name,a.balance,a.ownership,m.goalAmount,m.goalDate,m.autoTransferEnabled,m.autoTransferPaused
  FROM accounts a LEFT JOIN saver_metadata m ON a.owner=m.owner AND a.id=m.accountId AND a.ownership=m.ownership
  WHERE a.owner=? AND a.type='SAVER' ORDER BY a.balance DESC,a.name`).bind(user).all()
@@ -169,4 +169,33 @@ async function budgetView(db,user,q,review){
   html+='<div class=pot><div class=split><b>'+esc(p.category)+'</b><b>'+cash(p.cents)+'</b></div>'+(rows.length?'<progress aria-label="Limit used" max="'+p.cents+'" value="'+Math.min(p.cents,spent)+'"></progress><small>'+cash(spent)+' settled · '+cash(Math.abs(p.cents-spent))+(spent>p.cents?' over':' left')+(held?' · '+cash(held)+' pending':'')+'</small>':'<small>Awaiting activity</small>')+editor(p)+'</div>'
  }
  return html+'</section><small>Imported debits only. Pending amounts and linked transfers don’t reduce the limit.</small>'
+}
+
+async function upcomingView(db,user,q){
+ const {results:accounts}=await db.prepare(`SELECT a.id,a.name,a.ownership,a.type,u.asOf FROM accounts a
+ LEFT JOIN upcoming_snapshots u ON a.owner=u.owner AND a.id=u.accountId
+ WHERE a.owner=? ORDER BY a.name,a.id`).bind(user).all()
+ const choices=accounts.filter(a=>['TRANSACTIONAL','HOME_LOAN'].includes(a.type))
+ if(!choices.length)return '<section class=empty>Upcoming unavailable until a spending or home loan account is imported.</section>'
+ const selected=(q.has('view')&&choices[Number(q.get('view'))])||choices.find(a=>a.asOf)||choices[0]
+ let html='<section class=limits><form><select aria-label="Account" name=view>'+choices.map((a,n)=>'<option value="'+n+'" '+(selected===a?'selected':'')+'>'+scopes[a.ownership]+' · '+esc(a.name)+'</option>').join('')+'</select><button>View</button></form></section>'
+ if(!selected.asOf)return html+'<section class=empty>Upcoming unavailable for this account. Awaiting import.</section>'
+ const saved=await db.prepare('SELECT payload FROM upcoming_snapshots WHERE owner=? AND accountId=?').bind(user,selected.id).first()
+ const {payCycle:c,totals:t,occurrences,asOf}=JSON.parse(saved.payload)
+ const day=d=>local(d+'T00:00:00Z')
+ html+='<article><small>Reserved from Spendable · AUD</small><strong>'+(t.reservedFromSpendable===null?'Unavailable':cash(t.reservedFromSpendable))+'</strong><div>'+stamp(asOf)+' AEST</div></article>'
+ if(!occurrences.length)html+='<p>No upcoming items in this snapshot.</p>'
+ const pretty=s=>s[0]+s.slice(1).toLowerCase().replaceAll('_',' ')
+ for(const [key,title,total] of [['BEFORE_NEXT_PAY',c.payDayConfigured?'Before next pay':'This cycle',t.beforeNextPay],['NEXT_PAY',c.payDayConfigured?'Next pay':'Next cycle',t.nextPay],['LATER','Later',t.later]]){
+  const range=key==='NEXT_PAY'?day(c.nextCycleStartsOn)+' – '+day(c.nextCycleEndsOn):key==='LATER'?'After '+day(c.nextCycleEndsOn):'Through '+day(c.currentCycleEndsOn)
+  html+='<section class=limits><h2 class=split><span>'+title+'</span><span>'+cash(total)+'</span></h2><small>'+range+' · Up total</small>'
+  for(const i of occurrences.filter(i=>i.section===key)){
+   const source=accounts.find(a=>a.id===i.accountId)
+   const when=i.dueAt?stamp(i.dueAt)+' AEST':i.dueOn?day(i.dueOn):'Date unavailable'
+   const from=i.accountId&&i.accountId!==selected.id?' · '+esc(source?.name||'Other account'):''
+   html+='<div class=pot><div class=split><b>'+esc(i.title)+'</b><b>'+(i.amountIsEstimate?'Est. ':'')+(i.amount>0?'+':'')+cash(i.amount)+'</b></div><small>'+pretty(i.status)+' · '+when+from+'</small><small>'+pretty(i.type)+' · '+esc(i.frequency)+(i.includedInSpendableBalance?' · In Spendable':'')+'</small></div>'
+  }
+  html+='</section>'
+ }
+ return html+'<small>Up totals include unpaid debits and incoming home loan repayments. Account views can overlap.</small>'
 }

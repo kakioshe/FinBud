@@ -13,10 +13,11 @@ function valid(s,x){
  if(s.enum)return s.enum.includes(x);
  if(s.type==='null')return x===null;
  if(s.type==='object')return !!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===s.required.length&&s.required.every(k=>Object.hasOwn(x,k)&&valid(s.properties[k],x[k]));
- if(s.type==='array')return Array.isArray(x)&&x.length<=20&&x.every(v=>valid(s.items,v));
+ if(s.type==='array')return Array.isArray(x)&&x.length<=s.maxItems&&x.every(v=>valid(s.items,v));
  if(s.type==='integer')return Number.isSafeInteger(x)&&Math.abs(x)<=1e12;
  if(s.pattern)return typeof x==='string'&&new RegExp(s.pattern).test(x)&&!/^\d{13,}$/.test(x);
  if(typeof x!=='string'||!x.trim()||x.length>96||/[\x00-\x1f]|(?:\d[ -]?){13,}|bearer |(?:sk-|up:)/i.test(x))return false;
+ if(s.format==='date')return x.length===10&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x
  if(s.format)return /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(Z|[+-]\d\d:\d\d)$/.test(x)&&Number.isFinite(Date.parse(x));
  return !/(?:password|authorization|token|card number|cvv|cvc|api[_ -]?key|secret|https?:|@)/i.test(x)
 }
@@ -50,8 +51,9 @@ export default {async fetch(req,env){
  if(jsonrpc!=='2.0'||!(Number.isSafeInteger(rid)||typeof rid==='string'&&rid.length<80))return reply({},400);
  const result=result=>reply({jsonrpc,id:rid,result});
  if(method==='server/discover')return result({supportedVersions:['2026-07-28'],capabilities:{tools:{}}});
- if(method==='tools/list')return result({tools:[{name:'import_up_snapshot',description:'Persist an explicitly approved, sanitized Up snapshot. Use signed integer cents, source IDs and ISO timestamps. No card details, notes or secrets.',inputSchema},{name:'import_up_savers',description:'Save approved Saver metadata only. Provide explicit linked account ID or null. For standard Savers only use positive AUD cents, YYYY-MM-DD and automation flags when known. Unknown fields must be null. ISO asOf. Up to 20.',inputSchema:saverSchema},{name:'live_import_summary',description:'Read only import coverage, counts and link integrity. No amounts or identifiers.',annotations:{readOnlyHint:true},inputSchema:object({})}]});
+ if(method==='tools/list')return result({tools:[{name:'import_up_snapshot',description:'Persist an explicitly approved, sanitized Up snapshot. Use signed integer cents, source IDs and ISO timestamps. No card details, notes or secrets.',inputSchema},{name:'import_up_savers',description:'Save approved Saver metadata only. Provide explicit linked account ID or null. For standard Savers only use positive AUD cents, YYYY-MM-DD and automation flags when known. Unknown fields must be null. ISO asOf. Up to 20.',inputSchema:saverSchema},upcomingTool,{name:'live_import_summary',description:'Read only import coverage, counts and link integrity. No amounts or identifiers.',annotations:{readOnlyHint:true},inputSchema:object({})}]});
  if(method==='tools/call'&&params?.name==='live_import_summary')return result({content:[{type:'text',text:JSON.stringify(await summary(env.DB,owner))}]});
+ if(method==='tools/call'&&params?.name==='import_upcoming')return result(await storeUpcoming(env.DB,owner,params.arguments))
  if(method==='tools/call'&&params?.name==='import_up_savers'){
   const data=params.arguments
   const done=(text,isError=false)=>result({isError,content:[{type:'text',text}]})
@@ -71,3 +73,34 @@ export default {async fetch(req,env){
  return finish('Processed '+accounts.length+' accounts and '+transactions.length+' transactions. Older updates ignored.')
  }catch{return reply({error:'Request rejected'},400)}
 }}
+
+const bool={enum:[true,false]},dayField={type:'string',format:'date'}
+const opaque={type:'string',minLength:1,maxLength:192,pattern:'^[A-Za-z0-9._:/+=-]{1,192}$'}
+const occurrence=object({
+ id:opaque,upcomingItemId:opaque,accountId:optional(id),title:str,amount:cents,amountIsEstimate:bool,
+ direction:{enum:['DEBIT','CREDIT']},dueOn:optional(dayField),dueAt:optional(date),frequency:str,
+ includedInSpendableBalance:bool,section:{enum:['BEFORE_NEXT_PAY','NEXT_PAY','LATER']},
+ status:{enum:['OVERDUE','DUE','PAID','FAILED','NEAR','NEXT_PAY','DISTANT']},
+ type:{enum:['REGULAR','SCHEDULED_PAYMENT','AFTERPAY_PAYMENT','AUTO_TRANSFER']}
+})
+const positive={...cents,minimum:0}
+const upcomingTool={name:'import_upcoming',description:'Replace one authorised account’s complete Upcoming snapshot. AUD integer cents throughout. Use source totals, signed occurrence amounts and ISO asOf. Never include customer names, notes or secrets. Never send a partial snapshot.',
+ inputSchema:object({accountId:id,asOf:date,currency,occurrences:{type:'array',items:occurrence,maxItems:120},
+ payCycle:object({currentCycleEndsOn:dayField,nextCycleStartsOn:dayField,nextCycleEndsOn:dayField,payDayConfigured:bool}),
+ totals:object({beforeNextPay:positive,nextPay:positive,later:positive,reservedFromSpendable:optional(positive)})})}
+async function storeUpcoming(db,user,x){
+ const done=(text,isError=false)=>({isError,content:[{type:'text',text}]})
+ const reject=()=>done('Invalid or unavailable Upcoming snapshot',true)
+ if(!valid(upcomingTool.inputSchema,x))return reject()
+ const {occurrences:items,payCycle:c,totals}=x
+ if(c.currentCycleEndsOn>=c.nextCycleStartsOn||c.nextCycleStartsOn>c.nextCycleEndsOn||
+ Object.values(totals).some(n=>n!==null&&n<0)||new Set(items.map(i=>i.id)).size!==items.length||
+ items.some(i=>i.direction==='DEBIT'?i.amount>=0:i.amount<=0))return reject()
+ const target=await db.prepare("SELECT 1 FROM accounts WHERE owner=? AND id=? AND type IN ('TRANSACTIONAL','HOME_LOAN')").bind(user,x.accountId).first()
+ if(!target)return reject()
+ const asOf=new Date(x.asOf).toISOString()
+ const written=await db.prepare(`INSERT INTO upcoming_snapshots(owner,accountId,asOf,payload) VALUES(?,?,?,?)
+ ON CONFLICT(owner,accountId) DO UPDATE SET asOf=excluded.asOf,payload=excluded.payload
+ WHERE excluded.asOf>upcoming_snapshots.asOf RETURNING asOf`).bind(user,x.accountId,asOf,JSON.stringify(x)).first()
+ return done(written?'Upcoming snapshot saved':'Unchanged. An equal or newer snapshot exists.')
+}

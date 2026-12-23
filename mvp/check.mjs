@@ -6,6 +6,7 @@ const db=new DatabaseSync(':memory:')
 db.exec(readFileSync('drizzle/0000_finbud.sql','utf8'))
 db.exec(readFileSync('drizzle/0001_savers.sql','utf8'))
 db.exec(readFileSync('drizzle/0002_budgets.sql','utf8'))
+db.exec(readFileSync('drizzle/0003_upcoming.sql','utf8'))
 const DB={prepare:sql=>({bind:(...v)=>({run:()=>db.prepare(sql).run(...v),all:()=>({results:db.prepare(sql).all(...v)}),first:()=>db.prepare(sql).get(...v)})}),batch:ops=>{db.exec('BEGIN');try{ops.forEach(x=>x.run());db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}}}
 const call=(path,user,data)=>worker.fetch(new Request('https://example.invalid'+path,{headers:{'content-type':'application/json',...(user?{'oai-authenticated-user-id':user}:{})},method:data?'POST':'GET',body:data?JSON.stringify(data):undefined}),{DB})
 for(const path of ['/','/live','/mcp'])assert.equal((await call(path,null,path==='/mcp'?{}:undefined)).status,401)
@@ -44,7 +45,7 @@ assert.equal(home,await (await call('/live','test')).text())
 for(const path of ['/live/upcoming']){
  assert.equal((await call(path,null)).status,401)
  const page=await (await call(path,'test')).text()
- assert(page.includes('unavailable')&&!page.includes('Everyday'))
+ assert(page.includes('unavailable')&&page.includes('Everyday'))
 }
 for(const path of ['/demo','/demo.html','/index.html'])assert.equal((await call(path,'test')).status,404)
 assert(!/fictional|demo|Poppy Basket|Simulate sync/i.test(readFileSync('dist/server/index.js','utf8')))
@@ -123,3 +124,24 @@ assert(!(await (await call(reviewPath,'other')).text()).includes('Settled outflo
 assert.match(await (await call(reviewPath.replace('JOINT','INDIVIDUAL'),'test')).text(),/Settled outflow · AUD<\/small><strong>\$0\.00/)
 assert.match(await (await call(reviewPath.replace('04','05'),'test')).text(),/No imported activity/)
 console.log('Monthly review coverage, scope, credits, transfers and limits passed')
+const upPath='/live/upcoming'
+const item={id:'occ-1',upcomingItemId:'item-1',accountId:null,title:'Fixture & test',amount:-450,amountIsEstimate:true,direction:'DEBIT',dueOn:'2026-04-08',dueAt:null,frequency:'Monthly',includedInSpendableBalance:false,section:'BEFORE_NEXT_PAY',status:'DUE',type:'REGULAR'}
+const snapshot={accountId:account.id,asOf,currency,occurrences:[item],payCycle:{currentCycleEndsOn:'2026-04-09',nextCycleStartsOn:'2026-04-10',nextCycleEndsOn:'2026-04-23',payDayConfigured:true},totals:{beforeNextPay:450,nextPay:0,later:0,reservedFromSpendable:null}}
+const importUpcoming=(args,user='test')=>call('/mcp',user,{jsonrpc:'2.0',method:'tools/call',id:5,params:{name:'import_upcoming',arguments:args}})
+const loadUpcoming=async(args,user)=> (await (await importUpcoming(args,user)).json()).result
+assert((await rpc('tools/list')).tools.some(x=>x.name==='import_upcoming'))
+assert.equal((await importUpcoming(snapshot,null)).status,401)
+assert((await loadUpcoming(snapshot,'other')).isError)
+for(const patch of [{accountId:'saver'},{currency:'USD'},{occurrences:[item,item]},...[{note:'test'},{performingCustomer:{}},{amount:1},{dueOn:'2026-02-30'},{amount:-1.3}].map(p=>({occurrences:[{...item,...p}]}))])assert((await loadUpcoming({...snapshot,...patch})).isError)
+for(const accountId of [account.id,account.id,'second'])assert.equal((await loadUpcoming({...snapshot,accountId})).isError,false)
+assert.equal(db.prepare('SELECT count(*) n FROM upcoming_snapshots').get().n,2)
+const viewUpcoming=async n=>(await (await call(upPath+'?view='+n,'test')).text())
+const schedule=await viewUpcoming(0)
+assert.equal(schedule.match(/Fixture &amp; test/g).length,1)
+assert(schedule.includes('Est.')&&schedule.includes('Unavailable')&&schedule.includes('Before next pay'))
+const empty={...snapshot,asOf:'2026-04-06T00:00:00Z',occurrences:[],totals:{...snapshot.totals,beforeNextPay:0,reservedFromSpendable:0}}
+assert.equal((await loadUpcoming(empty)).isError,false)
+await loadUpcoming(snapshot)
+assert.match(await viewUpcoming(1),/No upcoming items/)
+assert.match(await viewUpcoming(0),/Fixture &amp; test/)
+console.log('Upcoming discovery, auth, strict validation, scope, duplicate, stale and empty replacement passed')
