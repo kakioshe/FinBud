@@ -1,0 +1,55 @@
+const str={type:'string',minLength:1,maxLength:96},id={...str,pattern:'^[A-Za-z0-9_-]{1,64}$'},date={...str,format:'date-time'},cents={type:'integer',minimum:-1e12,maximum:1e12},currency={enum:['AUD']};
+const object=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
+const optional=s=>({anyOf:[s,{type:'null'}]});
+const account=object({id,ownership:{enum:['INDIVIDUAL','JOINT']},type:{enum:['TRANSACTIONAL','SAVER','HOME_LOAN']},name:str,balance:cents,currency,asOf:date});
+const entry=object({id,accountId:id,amount:cents,currency,status:{enum:['HELD','SETTLED']},description:str,category:optional(str),createdAt:date,settledAt:optional(date),transferAccountId:optional(id),asOf:date});
+const list=items=>({type:'array',items,maxItems:20});
+const inputSchema=object({accounts:list(account),transactions:list(entry)});
+function valid(s,x){
+ if(s.anyOf)return s.anyOf.some(y=>valid(y,x));
+ if(s.enum)return s.enum.includes(x);
+ if(s.type==='null')return x===null;
+ if(s.type==='object')return !!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===s.required.length&&s.required.every(k=>Object.hasOwn(x,k)&&valid(s.properties[k],x[k]));
+ if(s.type==='array')return Array.isArray(x)&&x.length<=20&&x.every(v=>valid(s.items,v));
+ if(s.type==='integer')return Number.isSafeInteger(x)&&Math.abs(x)<=1e12;
+ if(s.pattern)return typeof x==='string'&&new RegExp(s.pattern).test(x)&&!/^\d{13,}$/.test(x);
+ if(typeof x!=='string'||!x.trim()||x.length>96||/[\x00-\x1f]|(?:\d[ -]?){13,}|bearer |(?:sk-|up:)/i.test(x))return false;
+ if(s.format)return /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(Z|[+-]\d\d:\d\d)$/.test(x)&&Number.isFinite(Date.parse(x));
+ return !/(?:password|authorization|token|card number|cvv|cvc|api[_ -]?key|secret|https?:|@)/i.test(x)
+}
+function statement(db,owner,s,x){
+ const table=s===account?'accounts':'entries',cols=s.required;
+ const update=cols.slice(1).map(k=>k+'=excluded.'+k).join(',');
+ const guard=s===account?'':" AND entries.accountId=excluded.accountId AND (entries.status='HELD' OR excluded.status='SETTLED')";
+ const sql='INSERT INTO '+table+'(owner,'+cols.join(',')+') VALUES (?,'+cols.map(()=>'?').join(',')+') ON CONFLICT(owner,id) DO UPDATE SET '+update+' WHERE excluded.asOf>='+table+'.asOf'+guard;
+ return db.prepare(sql).bind(owner,...cols.map(k=>x[k]&&s.properties[k]===date?new Date(x[k]).toISOString():k==='settledAt'&&x[k]?new Date(x[k]).toISOString():x[k]))
+}
+const headers={'cache-control':'private, no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"};
+const reply=(x,status=200)=>Response.json(x,{status,headers});
+export default {async fetch(req,env){
+ const owner=req.headers.get('oai-authenticated-user-id')?.trim(),path=new URL(req.url).pathname;
+ if(!owner)return reply({error:'Unauthorized'},401);
+ try{
+ if(req.method==='GET'&&['/','/live','/live/transactions',...Object.keys(planning)].includes(path)){
+  try{return new Response(await live(env.DB,owner,path),{headers:{...headers,'content-type':'text/html; charset=utf-8'}})}
+  catch{return new Response('Private accounts are temporarily unavailable. Please reload shortly.',{status:503,headers})}
+ }
+ if(path!=='/mcp'||req.method!=='POST')return reply({},404);
+ if(req.headers.has('origin')||req.headers.get('content-type')?.split(';')[0]!=='application/json')return reply({},403);
+ const raw=await req.text();if(raw.length>65536)return reply({},413);
+ const {id:rid,method,params,jsonrpc}=JSON.parse(raw);
+ if(jsonrpc!=='2.0'||!(Number.isSafeInteger(rid)||typeof rid==='string'&&rid.length<80))return reply({},400);
+ const result=result=>reply({jsonrpc,id:rid,result});
+ if(method==='server/discover')return result({supportedVersions:['2026-07-28'],capabilities:{tools:{}}});
+ if(method==='tools/list')return result({tools:[{name:'import_up_snapshot',description:'Persist an explicitly approved, sanitized Up snapshot. Use signed integer cents, source IDs and ISO timestamps. No card details, notes or secrets.',inputSchema},{name:'live_import_summary',description:'Read only import coverage, counts and link integrity. No amounts or identifiers.',annotations:{readOnlyHint:true},inputSchema:object({})}]});
+ if(method==='tools/call'&&params?.name==='live_import_summary')return result({content:[{type:'text',text:JSON.stringify(await summary(env.DB,owner))}]});
+ if(method!=='tools/call'||params?.name!=='import_up_snapshot')return reply({jsonrpc,id:rid,error:{code:-32601,message:'Unknown method'}});
+ const payload=params.arguments;
+ const finish=(text,isError=false)=>result({isError,content:[{type:'text',text}]});
+ if(!valid(inputSchema,payload))return finish('Invalid fields',true);
+ const {accounts,transactions}=payload;
+ if(!accounts.length&&!transactions.length||transactions.some(t=>(t.status==='HELD')!==(t.settledAt===null)||Date.parse(t.createdAt)>Date.parse(t.asOf)||t.settledAt&&(Date.parse(t.settledAt)<Date.parse(t.createdAt)||Date.parse(t.settledAt)>Date.parse(t.asOf))||t.accountId===t.transferAccountId))return finish('Invalid snapshot',true);
+ await env.DB.batch([...accounts.map(x=>statement(env.DB,owner,account,x)),...transactions.map(x=>statement(env.DB,owner,entry,x))]);
+ return finish('Processed '+accounts.length+' accounts and '+transactions.length+' transactions. Older updates ignored.')
+ }catch{return reply({error:'Request rejected'},400)}
+}}

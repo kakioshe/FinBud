@@ -1,0 +1,72 @@
+const esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+const cash=x=>(x/100).toLocaleString('en-AU',{style:'currency',currency:'AUD'})
+const local=(x,time=false)=>new Date(x).toLocaleString('en-AU',{timeZone:'Australia/Brisbane',day:'numeric',month:'short',...(time?{hour:'numeric',minute:'2-digit'}:{year:'numeric'})})
+const stamp=x=>local(x,true)
+async function summary(db,user){
+ const stats=await db.prepare(`SELECT count(*) AS transactions,
+ count(CASE WHEN status='SETTLED' THEN 1 END) AS settled,
+ count(CASE WHEN status='HELD' THEN 1 END) AS held,
+ count(transferAccountId) AS linkedTransferRows,
+ count(CASE WHEN transferAccountId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM accounts a WHERE a.owner=e.owner AND a.id=e.transferAccountId) THEN 1 END) AS unresolvedLinks,
+ min(createdAt) AS earliest,max(createdAt) AS latest,max(asOf) AS transactionAsOf
+ FROM entries e WHERE owner=?`).bind(user).first()
+ const accounts=await db.prepare('SELECT count(*) AS accounts,min(asOf) AS oldestBalance,max(asOf) AS newestBalance FROM accounts WHERE owner=?').bind(user).first()
+ return {...stats,...accounts,statusCountsMatch:stats.settled+stats.held===stats.transactions}
+}
+const planning={
+ '/live/budgets':['Budgets','Monthly limits are unavailable. Check settled debits on Overview or review individual purchases in Transactions.'],
+ '/live/savers':['Savers','Savings goals are unavailable. Imported Saver balances appear under Personal and Shared on Overview.'],
+ '/live/upcoming':['Upcoming','Scheduled bills are unavailable. Pending transactions show card holds already recorded by the bank.'],
+ '/live/insights':['Monthly review','Monthly comparisons are unavailable. Overview shows all imported dates together.']
+}
+async function live(db,user,path){
+ const activity=path==='/live/transactions'
+ const future=planning[path]
+ const s=future?{}:await summary(db,user)
+ const title=future?future[0]:activity?'Transactions':'Overview'
+ const latest=[s.newestBalance,s.transactionAsOf].filter(Boolean).sort().at(-1)
+ const start=s.transactions?local(s.earliest):'',end=s.transactions?local(s.latest):''
+ const coverage=s.transactions?'<p>'+start+(start===end?'':' – '+end)+' · Partial history</p>':''
+ const method='<details class=method><summary>About these totals</summary><p>Amounts in AUD. Only imported debits are included. Pending holds are separate. Linked transfers and credits are excluded. Dates use Brisbane time. Older balances are more than two hours behind the latest snapshot.</p></details>'
+ let body=''
+ if(future){body='<section class=empty>'+future[1]+'</section>'}else if(!activity){
+ const {results}=await db.prepare('SELECT ownership,type,name,balance,asOf FROM accounts WHERE owner=? ORDER BY ownership,type,name').bind(user).all()
+ const totals=await db.prepare(`SELECT coalesce(sum(CASE WHEN status='SETTLED' THEN -amount ELSE 0 END),0) AS spent,coalesce(sum(CASE WHEN status='HELD' THEN -amount ELSE 0 END),0) AS held FROM entries WHERE owner=? AND amount<0 AND transferAccountId IS NULL`).bind(user).first()
+ body=s.transactions?'<article><small>Settled debits</small><strong>'+cash(totals.spent)+'</strong><div>Pending debits · '+cash(totals.held)+'</div></article>'+method:'<section class=empty>Spending will appear once transactions are imported.</section>'
+ for(const key of ['INDIVIDUAL','JOINT']){
+ const group=results.filter(a=>a.ownership===key)
+ if(group.length)body+='<h2>'+(key==='JOINT'?'Shared · 2Up':'Personal')+'</h2><section>'+group.map(a=>'<div class=row><div><b>'+esc(a.name)+'</b><small>'+({SAVER:'Savings',TRANSACTIONAL:'Spending',HOME_LOAN:'Home loan'}[a.type]||'Account')+ (Date.parse(latest)-Date.parse(a.asOf)>7200000?' · Older balance':'')+'</small></div><b>'+cash(a.balance)+'</b></div>').join('')+'</section>'
+ }
+ }else{
+ const {results}=await db.prepare(`SELECT e.description,e.amount,e.category,e.status,e.createdAt,e.transferAccountId IS NOT NULL AS linked,a.name AS source,a.ownership,b.name AS other FROM entries e JOIN accounts a ON a.owner=e.owner AND a.id=e.accountId LEFT JOIN accounts b ON b.owner=e.owner AND b.id=e.transferAccountId WHERE e.owner=? ORDER BY e.createdAt DESC,e.id LIMIT 200`).bind(user).all()
+ body='<input autocomplete=off type=search aria-label="Search transactions" placeholder="Search description or account"><div class=tools><select aria-label="Ownership"><option value="">All accounts</option><option value=INDIVIDUAL>Personal</option><option value=JOINT>2Up</option></select><select aria-label="Status or type"><option value="">All activity</option><option value=SETTLED>Settled</option><option value=HELD>Pending</option><option value=transfer>Transfers</option></select></div><p id=count></p><section>'+results.map(t=>{
+ const label=t.linked?'Transfer '+(t.amount<0?'to ':'from ')+esc(t.other||'linked account'):esc(t.category||'Uncategorised')
+ return '<div class=row data-owner="'+(t.ownership==='JOINT'?'JOINT':'INDIVIDUAL')+'" data-kind="'+(t.status==='HELD'?'HELD':'SETTLED')+(t.linked?' transfer':'')+'"><div><b>'+esc(t.description)+'</b><small>'+stamp(t.createdAt)+' · '+esc(t.source)+'</small><small>'+label+'</small></div><div class=right><b class="'+(t.linked?'purple':t.amount>0?'green':'')+'">'+(t.amount>0?'+':'')+cash(t.amount)+'</b><small>'+(t.status==='HELD'?'Pending':'Settled')+'</small></div></div>'
+ }).join('')+'</section>'
+ }
+ return `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>FinBud · ${title}</title><style>
+ *{box-sizing:border-box}body{margin:auto;padding:22px 4% 60px;max-width:800px;background:#f5f6fb;color:#20213d;font:16px/1.45 system-ui;font-variant-numeric:tabular-nums}header,nav,.tools,.row{display:flex;gap:9px;justify-content:space-between;align-items:center}header b{font-size:21px}a{color:#5840bf;font-weight:600;text-decoration:none;font-size:14px}nav{margin:20px 0;background:#e7e8f4;padding:5px;border-radius:14px}nav a{flex:1;text-align:center;padding:11px 0;color:#515570}nav [aria-current=page]{background:white;border-radius:10px;color:#563ac0}h1{font-size:28px;letter-spacing:-1px;margin:16px 0 4px}h2{font-size:19px;margin:22px 0 8px}small,p{display:block;color:#595f78;font-size:14px}p{margin:6px 0 14px}article,section{background:white;border-radius:18px;padding:0 16px}article{background:linear-gradient(115deg,#28244e,#49358d);color:white;padding:22px}article small{color:#dcd9fd}strong{display:block;font-size:32px;color:#baf3d6;margin:5px 0}.row{padding:15px 0;overflow-wrap:anywhere;border-bottom:1px solid #eceef4}.row:last-child{border:none}.row>div:first-child{flex:1;min-width:0}.row>:last-child{max-width:45%;text-align:right}.green{color:#087151}.purple{color:#6944bd}[hidden]{display:none}input,select{width:100%;min-width:0;padding:12px;border:1px solid #d6d8e6;background:white;border-radius:12px;font:inherit;color:inherit}.tools{margin:9px 0}select{font-size:14px}footer{margin-top:24px}
+ .empty{padding:20px;line-height:1.65}details{position:relative}summary{cursor:pointer;color:#504095;font-size:14px;font-weight:600;padding:10px 6px}details div{position:absolute;right:0;width:190px;background:white;padding:6px;box-shadow:0 6px 22px #25294a20;border-radius:12px}details a{display:block;text-align:left;padding:12px}details a:hover{background:#f3f1ff}nav{gap:2px}nav>a{min-width:0}nav>a:nth-child(2){flex:1.25}header small{color:#076752}#count{min-height:20px}
+ .method summary{width:fit-content;padding:10px 0}header small{font-size:13px;text-align:right}nav{margin-bottom:14px}h1{margin-top:0} </style><header><b>FinBud</b><small>${latest?'Synced '+stamp(latest)+' AEST':'Private'}</small></header>
+ <nav><a href="/" aria-current="${!activity&&!future?'page':'false'}">Overview</a><a href="/live/transactions" aria-current="${activity?'page':'false'}">Transactions</a>
+ <details><summary>More</summary><div>${Object.entries(planning).map(([url,[name]])=>'<a href="'+url+'" aria-current="'+(path===url?'page':'false')+'">'+name+'</a>').join('')}</div></details></nav>
+ <h1>${title}</h1>${future?body:!s.accounts?'<section class=empty>No imports yet. Your accounts will appear after the first successful sync.</section>':
+ coverage+(activity&&!s.transactions?'<section class=empty>Waiting for transaction history. Account balances are available on Overview.</section>':body)}
+ <script>
+ const input=document.querySelector('input')
+ if(input){
+ const [scope,kind]=document.querySelectorAll('select'),rows=[...document.querySelectorAll('.row')]
+ function filter(){
+ let n=0
+ for(const el of rows){
+ el.hidden=!!((scope.value&&scope.value!==el.dataset.owner)||!el.dataset.kind.includes(kind.value)||!el.textContent.toLowerCase().includes(input.value.toLowerCase().trim()))
+ if(!el.hidden)n++
+ }
+ document.getElementById('count').textContent=n+' shown · Latest '+rows.length+' imported records'
+ }
+ input.oninput=scope.onchange=kind.onchange=filter;filter()
+ }
+ addEventListener('pagehide',()=>document.body.replaceChildren())
+ addEventListener('pageshow',e=>{if(e.persisted)location.reload()})
+ </script></html>`
+}

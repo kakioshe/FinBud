@@ -1,0 +1,50 @@
+import {DatabaseSync} from 'node:sqlite'
+import {readFileSync} from 'node:fs'
+import assert from 'node:assert/strict'
+import worker from './dist/server/index.js'
+const db=new DatabaseSync(':memory:')
+db.exec(readFileSync('drizzle/0000_finbud.sql','utf8'))
+const DB={prepare:sql=>({bind:(...v)=>({run:()=>db.prepare(sql).run(...v),all:()=>({results:db.prepare(sql).all(...v)}),first:()=>db.prepare(sql).get(...v)})}),batch:ops=>{db.exec('BEGIN');try{ops.forEach(x=>x.run());db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}}}
+const call=(path,user,data)=>worker.fetch(new Request('https://example.invalid'+path,{headers:{'content-type':'application/json',...(user?{'oai-authenticated-user-id':user}:{})},method:data?'POST':'GET',body:data?JSON.stringify(data):undefined}),{DB})
+for(const path of ['/','/live','/mcp'])assert.equal((await call(path,null,path==='/mcp'?{}:undefined)).status,401)
+assert.match(await (await call('/','test')).text(),/<h1>Overview/)
+const asOf='2026-04-05T00:00:00Z',currency='AUD',account={id:'synthetic',ownership:'JOINT',type:'TRANSACTIONAL',name:'Test',balance:12345,currency,asOf}
+const t={id:'test1',accountId:account.id,amount:-301,currency,status:'HELD',description:'Sample',category:null,createdAt:asOf,settledAt:null,transferAccountId:null,asOf}
+const send=async (transactions,accounts=[])=> (await (await call('/mcp','test',{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'import_up_snapshot',arguments:{transactions,accounts}}})).json()).result
+assert.equal((await send([t],[account,{...account,id:'saver',type:'SAVER'}])).isError,false)
+await send([t]);await send([{...t,status:'SETTLED',settledAt:asOf},{...t,id:'test2',transferAccountId:'saver'}]);await send([t])
+assert.equal(db.prepare("select count(*) n from entries").get().n,2)
+assert.equal(db.prepare("select status from entries where id='test1'").get().status,'SETTLED')
+assert.equal(db.prepare("select transferAccountId from entries where id='test2'").get().transferAccountId,'saver')
+assert.equal((await send([{...t,notes:'excluded'}])).isError,true)
+assert.match(await (await call('/live','other')).text(),/No imports/)
+assert.match(await (await call('/live','test')).text(),/Synced .* AEST/)
+console.log('Synthetic entry, isolation, denial, duplicate, settlement, transfer and unknown field checks passed')
+for(const extra of [{amount:2.5},{currency:'USD'},{status:'OTHER'},{description:'card number'},{description:'1234567890123456'},{attachments:[]},{settledAt:asOf}])assert.equal((await send([{...t,...extra}])).isError,true)
+const rpc=async method=>(await (await call('/mcp','test',{jsonrpc:'2.0',id:1,method})).json()).result
+assert.equal((await rpc('tools/list')).tools[0].name,'import_up_snapshot')
+assert.equal((await rpc('server/discover')).supportedVersions[0],'2026-07-28')
+assert.equal((await call('/live','test')).headers.get('cache-control'),'private, no-store')
+console.log('Schema, discovery, list and cache checks passed')
+assert.equal((await call('/live/transactions',null)).status,401)
+assert.equal((await send([{...t,id:'test3',description:'<img src=x>',amount:-201}],[{...account,id:'second',ownership:'INDIVIDUAL',name:'Everyday'}])).isError,false)
+const home=await (await call('/','test')).text()
+assert.match(home,/Settled debits<\/small><strong>\$3\.01/)
+assert.match(home,/Pending debits · \$2\.01/)
+assert(home.includes('Everyday')&&home.includes('Shared · 2Up'))
+const activity=await (await call('/live/transactions','test')).text()
+assert(!activity.includes('<img src=x>')&&activity.includes('Transfer to Test'))
+assert(!(await (await call('/live/transactions','other')).text()).includes('Sample'))
+const report=JSON.parse((await (await call('/mcp','test',{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'live_import_summary',arguments:{}}})).json()).result.content[0].text)
+assert(report.statusCountsMatch&&report.held===2&&report.settled===1&&report.linkedTransferRows===1&&!JSON.stringify(report).includes('test1'))
+console.log('Isolated summary, routing, escaping, transfer and ownership checks passed')
+assert.equal(home,await (await call('/live','test')).text())
+for(const path of ['/live/budgets','/live/savers','/live/upcoming','/live/insights']){
+ assert.equal((await call(path,null)).status,401)
+ const page=await (await call(path,'test')).text()
+ assert(page.includes('unavailable')&&!page.includes('Everyday'))
+}
+for(const path of ['/demo','/demo.html','/index.html'])assert.equal((await call(path,'test')).status,404)
+assert(!/fictional|demo|Poppy Basket|Simulate sync/i.test(readFileSync('dist/server/index.js','utf8')))
+assert((await (await call('/','other')).text()).includes('No imports yet'))
+console.log('Authenticated root, aliases, empty states and demo removal passed')
