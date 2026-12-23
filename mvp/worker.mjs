@@ -5,6 +5,9 @@ const account=object({id,ownership:{enum:['INDIVIDUAL','JOINT']},type:{enum:['TR
 const entry=object({id,accountId:id,amount:cents,currency,status:{enum:['HELD','SETTLED']},description:str,category:optional(str),createdAt:date,settledAt:optional(date),transferAccountId:optional(id),asOf:date});
 const list=items=>({type:'array',items,maxItems:20});
 const inputSchema=object({accounts:list(account),transactions:list(entry)});
+const flag=optional({enum:[true,false]})
+const saver=object({id,accountId:optional(id),ownership:account.properties.ownership,saverType:str,name:str,goalAmount:optional({...cents,minimum:1}),goalDate:optional({type:'string',pattern:'^[0-9]{4}-[0-9]{2}-[0-9]{2}$'}),autoTransferEnabled:flag,autoTransferPaused:flag,asOf:date})
+const saverSchema=object({savers:list(saver)})
 function valid(s,x){
  if(s.anyOf)return s.anyOf.some(y=>valid(y,x));
  if(s.enum)return s.enum.includes(x);
@@ -18,11 +21,11 @@ function valid(s,x){
  return !/(?:password|authorization|token|card number|cvv|cvc|api[_ -]?key|secret|https?:|@)/i.test(x)
 }
 function statement(db,owner,s,x){
- const table=s===account?'accounts':'entries',cols=s.required;
+ const table=s===saver?'saver_metadata':s===account?'accounts':'entries',cols=s.required;
  const update=cols.slice(1).map(k=>k+'=excluded.'+k).join(',');
- const guard=s===account?'':" AND entries.accountId=excluded.accountId AND (entries.status='HELD' OR excluded.status='SETTLED')";
+ const guard=s!==entry?'':" AND entries.accountId=excluded.accountId AND (entries.status='HELD' OR excluded.status='SETTLED')";
  const sql='INSERT INTO '+table+'(owner,'+cols.join(',')+') VALUES (?,'+cols.map(()=>'?').join(',')+') ON CONFLICT(owner,id) DO UPDATE SET '+update+' WHERE excluded.asOf>='+table+'.asOf'+guard;
- return db.prepare(sql).bind(owner,...cols.map(k=>x[k]&&s.properties[k]===date?new Date(x[k]).toISOString():k==='settledAt'&&x[k]?new Date(x[k]).toISOString():x[k]))
+ return db.prepare(sql).bind(owner,...cols.map(k=>typeof x[k]==='boolean'?Number(x[k]):x[k]&&s.properties[k]===date?new Date(x[k]).toISOString():k==='settledAt'&&x[k]?new Date(x[k]).toISOString():x[k]))
 }
 const headers={'cache-control':'private, no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; manifest-src 'self'; img-src 'self' data:; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"};
 const reply=(x,status=200)=>Response.json(x,{status,headers});
@@ -46,8 +49,17 @@ export default {async fetch(req,env){
  if(jsonrpc!=='2.0'||!(Number.isSafeInteger(rid)||typeof rid==='string'&&rid.length<80))return reply({},400);
  const result=result=>reply({jsonrpc,id:rid,result});
  if(method==='server/discover')return result({supportedVersions:['2026-07-28'],capabilities:{tools:{}}});
- if(method==='tools/list')return result({tools:[{name:'import_up_snapshot',description:'Persist an explicitly approved, sanitized Up snapshot. Use signed integer cents, source IDs and ISO timestamps. No card details, notes or secrets.',inputSchema},{name:'live_import_summary',description:'Read only import coverage, counts and link integrity. No amounts or identifiers.',annotations:{readOnlyHint:true},inputSchema:object({})}]});
+ if(method==='tools/list')return result({tools:[{name:'import_up_snapshot',description:'Persist an explicitly approved, sanitized Up snapshot. Use signed integer cents, source IDs and ISO timestamps. No card details, notes or secrets.',inputSchema},{name:'import_up_savers',description:'Save approved Saver metadata only. Provide explicit linked account ID or null. For standard Savers only use positive AUD cents, YYYY-MM-DD and automation flags when known. Unknown fields must be null. ISO asOf. Up to 20.',inputSchema:saverSchema},{name:'live_import_summary',description:'Read only import coverage, counts and link integrity. No amounts or identifiers.',annotations:{readOnlyHint:true},inputSchema:object({})}]});
  if(method==='tools/call'&&params?.name==='live_import_summary')return result({content:[{type:'text',text:JSON.stringify(await summary(env.DB,owner))}]});
+ if(method==='tools/call'&&params?.name==='import_up_savers'){
+  const data=params.arguments
+  const done=(text,isError=false)=>result({isError,content:[{type:'text',text}]})
+  if(!valid(saverSchema,data)||!data.savers.length||data.savers.some(x=>
+   x.goalAmount!==null&&x.goalAmount<=0||x.goalDate&&(!Number.isFinite(Date.parse(x.goalDate))||new Date(x.goalDate).toISOString().slice(0,10)!==x.goalDate)
+  ))return done('Invalid Saver fields',true)
+  await env.DB.batch(data.savers.map(x=>statement(env.DB,owner,saver,x)))
+  return done('Saver metadata processed. Older updates ignored.')
+ }
  if(method!=='tools/call'||params?.name!=='import_up_snapshot')return reply({jsonrpc,id:rid,error:{code:-32601,message:'Unknown method'}});
  const payload=params.arguments;
  const finish=(text,isError=false)=>result({isError,content:[{type:'text',text}]});

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import worker from './dist/server/index.js'
 const db=new DatabaseSync(':memory:')
 db.exec(readFileSync('drizzle/0000_finbud.sql','utf8'))
+db.exec(readFileSync('drizzle/0001_savers.sql','utf8'))
 const DB={prepare:sql=>({bind:(...v)=>({run:()=>db.prepare(sql).run(...v),all:()=>({results:db.prepare(sql).all(...v)}),first:()=>db.prepare(sql).get(...v)})}),batch:ops=>{db.exec('BEGIN');try{ops.forEach(x=>x.run());db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}}}
 const call=(path,user,data)=>worker.fetch(new Request('https://example.invalid'+path,{headers:{'content-type':'application/json',...(user?{'oai-authenticated-user-id':user}:{})},method:data?'POST':'GET',body:data?JSON.stringify(data):undefined}),{DB})
 for(const path of ['/','/live','/mcp'])assert.equal((await call(path,null,path==='/mcp'?{}:undefined)).status,401)
@@ -39,7 +40,7 @@ const report=JSON.parse((await (await call('/mcp','test',{jsonrpc:'2.0',id:1,met
 assert(report.statusCountsMatch&&report.held===2&&report.settled===1&&report.linkedTransferRows===1&&!JSON.stringify(report).includes('test1'))
 console.log('Isolated summary, routing, escaping, transfer and ownership checks passed')
 assert.equal(home,await (await call('/live','test')).text())
-for(const path of ['/live/budgets','/live/savers','/live/upcoming','/live/insights']){
+for(const path of ['/live/budgets','/live/upcoming','/live/insights']){
  assert.equal((await call(path,null)).status,401)
  const page=await (await call(path,'test')).text()
  assert(page.includes('unavailable')&&!page.includes('Everyday'))
@@ -75,3 +76,21 @@ try{
  assert.match(await (await call('/','test')).text(),/Settled debits<\/small><strong>\$3\.01/)
  console.log('Local midnight, transfer legs, pending badges and unchanged spend passed')
 }finally{Date.now=now}
+const route='/live/savers'
+const savingsPage=async()=> (await call(route,'test')).text()
+assert.equal((await call(route,null)).status,401)
+assert(!(await savingsPage()).includes('<progress'))
+const saverRow={id:'goal',accountId:'saver',ownership:'JOINT',name:'Test',saverType:'STANDARD',goalAmount:20000,goalDate:'2027-01-01',autoTransferEnabled:true,autoTransferPaused:false,asOf}
+const save=(row,user='test')=>call('/mcp',user,{jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'import_up_savers',arguments:{savers:[row]}}})
+assert.equal((await save(saverRow,null)).status,401)
+for(const row of [saverRow,saverRow,{...saverRow,goalAmount:30000}])assert.equal((await (await save(row)).json()).result.isError,false)
+assert.match(await savingsPage(),/max="30000".*Auto transfer on/)
+assert.equal(db.prepare('SELECT count(*) n FROM saver_metadata').get().n,1)
+await send([],[{...account,type:'SAVER',ownership:'INDIVIDUAL',name:'A'.repeat(80),id:'personalpot',balance:10000}])
+const pots=await savingsPage()
+assert(pots.includes('$223.45')&&pots.includes('Personal')&&pots.includes('Shared · 2Up'))
+assert.equal(pots.match(/<progress/g).length,1)
+assert(!(await (await call(route,'other')).text()).includes('$223.45'))
+await save({...saverRow,ownership:'INDIVIDUAL'})
+assert(!(await savingsPage()).includes('<progress'))
+console.log('Saver auth, isolation, duplicate update, ownership and total passed')

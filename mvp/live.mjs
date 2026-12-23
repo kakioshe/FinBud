@@ -16,21 +16,38 @@ async function summary(db,user){
 }
 const planning={
  '/live/budgets':['Budgets','Monthly limits are unavailable. Check settled debits on Overview or review individual purchases in Transactions.'],
- '/live/savers':['Savers','Savings goals are unavailable. Imported Saver balances appear under Personal and Shared on Overview.'],
+ '/live/savers':['Savings'],
  '/live/upcoming':['Upcoming','Scheduled bills are unavailable. Pending transactions show card holds already recorded by the bank.'],
  '/live/insights':['Monthly review','Monthly comparisons are unavailable. Overview shows all imported dates together.']
 }
 async function live(db,user,path){
  const activity=path==='/live/transactions'
- const future=planning[path]
+ const savings=path==='/live/savers'
+ const future=!savings&&planning[path]
  const s=future?{}:await summary(db,user)
- const title=future?future[0]:activity?'Transactions':'Overview'
+ const title=future?future[0]:savings?'Savings':activity?'Transactions':'Overview'
  const latest=[s.newestBalance,s.transactionAsOf].filter(Boolean).sort().at(-1)
  const start=s.transactions?local(s.earliest):'',end=s.transactions?local(s.latest):''
- const coverage=!activity&&s.transactions?'<p>'+start+(start===end?'':' – '+end)+' · Partial history</p>':''
+ const coverage=!savings&&!activity&&s.transactions?'<p>'+start+(start===end?'':' – '+end)+' · Partial history</p>':''
  const method='<details class=method><summary>About these totals</summary><p>Amounts in AUD. Only imported debits are included. Pending holds are separate. Linked transfers and credits are excluded. Dates use Brisbane time. Older balances are more than two hours behind the latest snapshot.</p></details>'
  let body=''
- if(future){body='<section class=empty>'+future[1]+'</section>'}else if(!activity){
+ if(future){body='<section class=empty>'+future[1]+'</section>'}else if(savings){
+ const {results}=await db.prepare(`SELECT a.name,a.balance,a.ownership,m.goalAmount,m.goalDate,m.autoTransferEnabled,m.autoTransferPaused
+ FROM accounts a LEFT JOIN saver_metadata m ON a.owner=m.owner AND a.id=m.accountId AND a.ownership=m.ownership
+ WHERE a.owner=? AND a.type='SAVER' ORDER BY a.balance DESC,a.name`).bind(user).all()
+ const total=rows=>cash(rows.reduce((sum,a)=>sum+a.balance,0))
+ body=results.length?'<article><small>Total saved · AUD</small><strong>'+total(results)+'</strong></article>':'<section class=empty>No Saver accounts imported yet.</section>'
+ for(const key of ['INDIVIDUAL','JOINT']){
+  const rows=results.filter(a=>a.ownership===key)
+  if(!rows.length)continue
+  body+='<h2 class=split><span>'+(key==='JOINT'?'Shared · 2Up':'Personal')+'</span><span>'+total(rows)+'</span></h2><section>'+rows.map(a=>{
+   const goal=a.goalAmount
+   const auto=a.autoTransferPaused===1?'Auto transfer paused':a.autoTransferEnabled===0?'Auto transfer off':a.autoTransferEnabled===1&&a.autoTransferPaused===0?'Auto transfer on':''
+   const bar=goal>0?'<progress aria-label="Goal progress" max="'+goal+'" value="'+Math.max(0,Math.min(goal,a.balance))+'"></progress><small>'+cash(goal)+' goal'+(a.goalDate?' · '+local(a.goalDate+'T00:00:00Z'):'')+' · '+(a.balance>=goal?'Reached':cash(goal-a.balance)+' left')+'</small>':''
+   return '<div class=pot><div class=split><b>'+esc(a.name)+'</b><b>'+cash(a.balance)+'</b></div>'+bar+(auto?'<small>'+auto+'</small>':'')+'</div>'
+  }).join('')+'</section>'
+ }
+ }else if(!activity){
  const {results}=await db.prepare('SELECT ownership,type,name,balance,asOf FROM accounts WHERE owner=? ORDER BY ownership,type,name').bind(user).all()
  const totals=await db.prepare(`SELECT coalesce(sum(CASE WHEN status='SETTLED' THEN -amount ELSE 0 END),0) AS spent,coalesce(sum(CASE WHEN status='HELD' THEN -amount ELSE 0 END),0) AS held FROM entries WHERE owner=? AND amount<0 AND transferAccountId IS NULL`).bind(user).first()
  body=s.transactions?'<article><small>Settled debits</small><strong>'+cash(totals.spent)+'</strong><div>Pending debits · '+cash(totals.held)+'</div></article>'+method:'<section class=empty>Spending will appear once transactions are imported.</section>'
@@ -65,6 +82,7 @@ async function live(db,user,path){
  article{background:linear-gradient(120deg,#064841,#08756a)}article small,strong{color:#fff5db}p,small{color:#536963}section{border:1px solid #ede9dd}a,summary,nav a{color:#315d57}nav{background:#efece1}nav [aria-current=page],nav details:has([aria-current=page]) summary{color:#06534b;background:#ccefe1;border-radius:14px}
  nav>a,nav summary{display:flex;justify-content:center;align-items:center;gap:6px;list-style:none}nav summary::-webkit-details-marker{display:none}nav svg{width:21px;height:21px}nav details div{z-index:2}
  @media(max-width:700px){body{padding-bottom:calc(110px + env(safe-area-inset-bottom))}h1{margin-top:22px}nav{position:fixed;inset:auto 0 0;z-index:5;margin:0;background:#fffef9;border-top:1px solid #e7e6dc;border-radius:0;padding:7px 4px calc(7px + env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(4,1fr)}nav>a,nav summary{font-size:13px;flex-direction:column;gap:3px;padding:7px 0}nav details div{bottom:calc(100% + 14px);right:5px}nav svg{width:23px;height:23px}header b{font-size:19px}header img{width:32px;height:32px}}
+ .split{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;overflow-wrap:anywhere;font-size:16px}.pot{padding:14px 0}.pot+.pot{border-top:1px solid #ede9dd}.pot progress{width:100%;height:10px;accent-color:#08756a}article strong{overflow-wrap:anywhere}
  .day h2{font-size:15px;color:#365f59;margin:15px 2px 6px}.day .row{padding:11px 0;font-size:15px}.day section{padding:0 12px}.day small{font-size:13px;margin-top:2px}.day .hold{background:#fff0ce;color:#854d02;padding:2px 7px;border-radius:7px;width:fit-content;margin-left:auto}.day .right{flex-shrink:0}.day .purple{color:#5261a2}#count:empty{display:none}.tools+.method summary{padding:3px 0}h1{margin-bottom:12px}
  </style><header><b><img src="/nest-192.png" alt="" width=38 height=38>PocketNest</b><small>${latest?'Synced '+stamp(latest)+' AEST':'Private'}</small></header>
  <nav aria-label="Main">${[['/','Home','M3 10L12 3L21 10V21H15V14H9V21H3Z'],['/live/transactions','Activity','M4 6H20M4 12H15M4 18H18'],['/live/budgets','Budgets','M11 3A9 9 0 1 0 21 13H11ZM15 3V9H21Q20 4 15 3Z']].map(([url,label,d])=>'<a href="'+url+'" aria-current="'+((path==='/live'?'/':path)===url?'page':'false')+'">'+glyph(d)+label+'</a>').join('')}
