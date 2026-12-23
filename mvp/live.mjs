@@ -140,6 +140,7 @@ async function budgetView(db,user,q,review){
  const {results:rows}=await db.prepare(`SELECT coalesce(nullif(trim(e.category),''),'Uncategorised') COLLATE NOCASE AS label,
  min(e.createdAt) AS first,max(e.createdAt) AS last,
  sum(CASE WHEN e.amount<0 AND e.transferAccountId IS NULL AND e.status='SETTLED' THEN -e.amount ELSE 0 END) AS spent,
+ count(CASE WHEN e.amount<0 AND e.transferAccountId IS NULL AND e.status='SETTLED' THEN 1 END) AS purchases,
  sum(CASE WHEN e.amount<0 AND e.transferAccountId IS NULL AND e.status='HELD' THEN -e.amount ELSE 0 END) AS held,
  sum(CASE WHEN e.amount>0 AND e.transferAccountId IS NULL AND e.status='SETTLED' THEN e.amount ELSE 0 END) AS credits
  FROM entries e JOIN accounts a ON a.owner=e.owner AND a.id=e.accountId
@@ -160,10 +161,10 @@ async function budgetView(db,user,q,review){
   const list=(heading,items)=>items.length?'<h2>'+heading+'</h2><section>'+items.map(r=>'<div class="split pot"><span>'+esc(r.label)+'</span><b>'+esc(r.value??cash(r.spent))+'</b></div>').join('')+'</section>':''
   const variance=plans.map(p=>{
    const diff=p.cents-(rows.find(r=>r.label.toLowerCase()===p.category.toLowerCase())?.spent||0)
-   return {label:p.category+' · '+cash(p.cents)+' limit',value:diff===0?'At limit':cash(Math.abs(diff))+(diff<0?' over':' left')}
+   return {diff,category:p.category,label:p.category+' · '+cash(p.cents)+' limit',value:diff===0?'At limit':cash(Math.abs(diff))+(diff<0?' over':' left')}
   })
   return html+'<article><small>Settled outflow · AUD</small><strong>'+total('spent')+'</strong><div>Pending debits · '+total('held')+'</div><div>Settled credits · '+total('credits')+'</div></article><small>Linked transfers excluded. Credits may include refunds.</small>'+
-   list('Spending by category',rows.filter(r=>r.spent))+list('Monthly limits',variance)+list('Top descriptions',top)
+   await reviewIdeas(db,user,scope,month,rows,variance)+list('Spending by category',rows.filter(r=>r.spent))+list('Monthly limits',variance)+list('Top descriptions',top)
  }
  html+='<datalist id=categories>'+rows.map(r=>'<option>'+esc(r.label)+'</option>').join('')+'</datalist>'+editor(null)
  if(!plans.length)html+='<p>No limits for this month.</p>'
@@ -272,4 +273,32 @@ async function forecastPage(db,user,q){
   if(group.length)html+='<h2 class=split><span>'+title+'</span><span>'+cash(total(kind))+'</span></h2><section class="limits flow">'+group.map(r=>'<div class=pot><div class=split><span>'+esc(r.label)+'</span><b>'+cash(r.cents)+'</b></div>'+editor(r)+'</div>').join('')+'</section>'
  }
  return html
+}
+
+async function reviewIdeas(db,user,scope,month,rows,variance){
+ const spent=rows.reduce((n,r)=>n+r.spent,0)
+ if(!spent)return ''
+ const ideas=[]
+ const over=variance.filter(v=>v.diff<0).sort((a,b)=>a.diff-b.diff)[0]
+ if(over)ideas.push([over.category+' · '+cash(-over.diff)+' over limit','Check the largest purchases for one-off costs before adjusting your limit.'])
+ const flexible=new Set(['restaurants-and-cafes','restaurants-and-cafés','takeaway','takeaway-food','eating-out','entertainment','games-and-software','hobbies','bars-and-pubs'])
+ const large=rows.find(r=>r.purchases>=2&&r.spent*5>=spent&&flexible.has(r.label.toLowerCase().replace(/[ _]+/g,'-'))&&r.label.toLowerCase()!==over?.category.toLowerCase())
+ if(large)ideas.push([large.label+' · '+cash(large.spent),large.purchases+' purchases made up '+Math.round(100*large.spent/spent)+'% of imported outflow. Consider a weekly cap if you want to cut back.'])
+ const repeated=await db.prepare(`WITH charges AS (
+  SELECT e.accountId,trim(e.description) AS merchant,-e.amount AS price,
+   date(e.createdAt,'+10 hours') AS day
+  FROM entries e JOIN accounts a ON a.id=e.accountId AND a.owner=e.owner
+  WHERE e.owner=? AND a.ownership=? AND e.status='SETTLED' AND e.amount<0
+   AND e.transferAccountId IS NULL AND lower(trim(e.category)) IN ('subscriptions','subscription','tv-and-music','streaming')
+   AND date(e.createdAt,'+10 hours')>=date(?||'-01','-1 month')
+   AND date(e.createdAt,'+10 hours')<date(?||'-01','+1 month')
+ )
+ SELECT c.merchant,c.price,c.day,p.day AS prior FROM charges c JOIN charges p
+ ON c.accountId=p.accountId AND c.merchant=p.merchant COLLATE NOCASE AND c.price=p.price
+ WHERE substr(c.day,1,7)=? AND substr(p.day,1,7)=strftime('%Y-%m',?||'-01','-1 month')
+ AND julianday(c.day)-julianday(p.day) BETWEEN 25 AND 35
+ ORDER BY c.price DESC,c.day DESC LIMIT 1`).bind(user,scope,month,month,month,month).first()
+ if(repeated)ideas.push(['Possible subscription · '+repeated.merchant,cash(repeated.price)+' on '+local(repeated.prior+'T00:00:00Z')+' and '+local(repeated.day+'T00:00:00Z')+'. Check whether the plan still suits your usage.'])
+ if(!ideas.length)return ''
+ return '<h2>Where to review spending</h2><section class=limits><small>Partial imports · Review prompts only</small>'+ideas.map(([title,body])=>'<div class=pot style="overflow-wrap:anywhere"><b>'+esc(title)+'</b><small>'+esc(body)+'</small></div>').join('')+'</section>'
 }

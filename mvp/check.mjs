@@ -227,3 +227,35 @@ await submitFlow({...planKey,action:'remove',scope:'shared'})
 assert.match(await flowText('shared'),/No entries for this month/)
 assert.equal(db.prepare("SELECT sum(cents) n FROM forecast_entries WHERE owner='test'").get().n,5202)
 console.log('Cash flow: manual-only totals, shortfall, edits, removal, replay, validation and isolation passed')
+
+assert.match(reviewHtml,/Uncategorised · \$0\.51 over limit/)
+assert(!reviewHtml.includes('weekly cap')&&!reviewHtml.includes('Possible subscription'))
+const june='/live/insights?month=2026-06&scope=JOINT'
+const juneText=async(path=june,user='test')=>(await (await call(path,user)).text())
+const charge=(key,day,patch={})=>{
+ const when='2026-'+day+'T00:00:00Z'
+ return {...t,id:key,description:'Fixture & stream',category:'subscriptions',amount:-600,status:'SETTLED',createdAt:when,settledAt:when,asOf:'2026-07-01T00:00:00Z',...patch}
+}
+assert.equal((await send([
+ charge('one','06-01'),charge('two','06-02'),
+ charge('hold','05-01',{status:'HELD',settledAt:null}),
+ charge('internal','05-01',{transferAccountId:'saver'}),
+ charge('wrongAccount','05-01',{accountId:'second'}),
+ charge('wrongPrice','05-01',{amount:-601}),
+ charge('tooClose','05-31'),
+ charge('essential','06-03',{category:'rent',amount:-1600}),
+ charge('flex1','06-05',{category:'entertainment',amount:-1000})
+])).isError,false)
+assert(!(await juneText()).includes('Where to review spending'))
+assert.equal((await send([charge('flex2','06-06',{category:'entertainment',amount:-200})])).isError,false)
+const discretionary=await juneText()
+assert.match(discretionary,/entertainment · \$12\.00.*2 purchases made up 30%/s)
+assert(!discretionary.includes('Possible subscription'))
+await send([charge('prior','05-01')])
+const suggestions=await juneText()
+assert.match(suggestions,/Partial imports · Review prompts only.*Possible subscription · Fixture &amp; stream.*\$6\.00 on/s)
+assert.equal(suggestions.match(/Possible subscription/g).length,1)
+assert(!(await juneText(june.replace('JOINT','INDIVIDUAL'))).includes('Possible subscription'))
+assert(!(await juneText(june,'other')).includes('Where to review spending'))
+assert(!(await juneText(june.replace('06','07'))).includes('Where to review spending'))
+console.log('Review prompts: observed overage, category share, matched billing periods, exclusions and isolation passed')
