@@ -29,7 +29,11 @@ async function live(db,user,path,q){
  const activity=path==='/live/transactions'
  const savings=path==='/live/savers'
  const future=!budgets&&!savings&&planning[path]
- const s=future?{}:await summary(db,user)
+ // Keep the link-integrity audit in the MCP summary, off the navigation path.
+ const s=future?{}:await db.prepare(`SELECT a.accounts,a.newestBalance,e.* FROM
+ (SELECT count(*) AS accounts,max(asOf) AS newestBalance FROM accounts WHERE owner=?) a
+ CROSS JOIN (SELECT count(*) AS transactions,max(asOf) AS transactionAsOf,
+ min(createdAt) AS earliest,max(createdAt) AS latest FROM entries WHERE owner=?) e`).bind(user,user).first()
  const title=review?'Monthly review':budgets?'Budgets':future?future[0]:savings?'Savings':activity?'Transactions':'Overview'
  const latest=[s.newestBalance,s.transactionAsOf].filter(Boolean).sort().at(-1)
  const start=s.transactions?local(s.earliest):'',end=s.transactions?local(s.latest):''
