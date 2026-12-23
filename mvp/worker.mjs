@@ -43,6 +43,7 @@ export default {async fetch(req,env){
   try{return new Response(await live(env.DB,owner,path,new URL(req.url).searchParams),{headers:{...headers,'content-type':'text/html; charset=utf-8'}})}
   catch{return new Response('Private accounts are temporarily unavailable. Please reload shortly.',{status:503,headers})}
  }
+ if(path==='/live/forecast'&&req.method==='POST')return await forecastPost(req,env.DB,owner)
  if(path==='/live/meals'&&req.method==='POST')return await mealPost(req,env.DB,owner)
  if(path==='/live/groceries'&&req.method==='POST')return await saveGrocery(req,env.DB,owner)
  if(path==='/live/budgets'&&req.method==='POST')return await saveBudget(req,env.DB,owner)
@@ -212,4 +213,25 @@ async function mealPost(req,db,user){
   if(ops.length)await db.batch(ops)
  }else return bad()
  return new Response(null,{status:303,headers:{...headers,location:'/live/'+(action==='sync'?'groceries':'meals')+'?scope='+scope}})
+}
+
+async function forecastPost(req,db,user){
+ if(req.headers.get('origin')!==new URL(req.url).origin||req.headers.get('content-type')?.split(';')[0]!=='application/x-www-form-urlencoded')return reply({},403)
+ const raw=await req.text(),f=new URLSearchParams(raw)
+ const bad=()=>reply({error:'Check plan, month, entry type and positive AUD amount.'},400)
+ const [scope,month,key,action,kind,label,amount]=['scope','month','id','action','kind','label','amount'].map(k=>f.get(k)?.trim()||'')
+ if(raw.length>2048||new Set(f.keys()).size!==f.size||!['personal','shared'].includes(scope)||!validMonth(month)||!valid(id,key))return bad()
+ const keys=[user,scope,month,key]
+ const where=' WHERE owner=? AND scope=? AND month=? AND id=?'
+ if(action==='remove'&&f.size===4){
+  await db.prepare('DELETE FROM forecast_entries'+where).bind(...keys).run()
+ }else{
+  if(f.size!==7||!['add','edit'].includes(action)||!Object.hasOwn(flowKinds,kind)||!valid(str,label)||!/^\d{1,8}(?:\.\d{1,2})?$/.test(amount))return bad()
+  const [whole,part='']=amount.split('.')
+  const cents=Number(whole)*100+Number(part.padEnd(2,'0'))
+  if(!Number.isSafeInteger(cents)||cents<1)return bad()
+  if(action==='add')await db.prepare('INSERT INTO forecast_entries(owner,scope,month,id,label,kind,cents) VALUES(?,?,?,?,?,?,?) ON CONFLICT(owner,scope,month,id) DO NOTHING').bind(...keys,label,kind,cents).run()
+  else await db.prepare('UPDATE forecast_entries SET label=?,kind=?,cents=?'+where).bind(label,kind,cents,...keys).run()
+ }
+ return new Response(null,{status:303,headers:{...headers,location:'/live/forecast?month='+month+'&scope='+scope}})
 }

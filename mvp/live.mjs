@@ -16,6 +16,7 @@ async function summary(db,user){
 }
 const planning={
  '/live/budgets':['Budgets','Monthly limits are unavailable. Check settled debits on Overview or review individual purchases in Transactions.'],
+ '/live/forecast':['Cash flow'],
  '/live/savers':['Savings'],
  '/live/meals':['Meals & pantry'],
  '/live/groceries':['Groceries'],
@@ -35,7 +36,7 @@ async function live(db,user,path,q){
  const coverage=!budgets&&!savings&&!activity&&s.transactions?'<p>'+start+(start===end?'':' – '+end)+' · Partial history</p>':''
  const method='<details class=method><summary>About these totals</summary><p>Amounts in AUD. Only imported debits are included. Pending holds are separate. Linked transfers and credits are excluded. Dates use Brisbane time. Older balances are more than two hours behind the latest snapshot.</p></details>'
  let body=''
- if(path==='/live/meals'){body=await mealPage(db,user,q)}else if(path==='/live/groceries'){body=await groceryView(db,user,q)}else if(budgets){body=await budgetView(db,user,q,review)}else if(path==='/live/upcoming'){body=await upcomingView(db,user,q)}else if(future){body='<section class=empty>'+future[1]+'</section>'}else if(savings){
+ if(path==='/live/forecast'){body=await forecastPage(db,user,q)}else if(path==='/live/meals'){body=await mealPage(db,user,q)}else if(path==='/live/groceries'){body=await groceryView(db,user,q)}else if(budgets){body=await budgetView(db,user,q,review)}else if(path==='/live/upcoming'){body=await upcomingView(db,user,q)}else if(future){body='<section class=empty>'+future[1]+'</section>'}else if(savings){
  const {results}=await db.prepare(`SELECT a.name,a.balance,a.ownership,m.goalAmount,m.goalDate,m.autoTransferEnabled,m.autoTransferPaused
  FROM accounts a LEFT JOIN saver_metadata m ON a.owner=m.owner AND a.id=m.accountId AND a.ownership=m.ownership
  WHERE a.owner=? AND a.type='SAVER' ORDER BY a.balance DESC,a.name`).bind(user).all()
@@ -242,4 +243,33 @@ async function mealPage(db,user,q){
  for(const m of meals)html+='<div class=pot><b>'+esc(m.name)+'</b><small>'+m.day+' · '+m.servings+' servings · '+(m.selected?'Selected':'Excluded')+'</small><small>'+m.ingredients.map(i=>esc(i.name)+' × '+i.quantity*m.servings/1000+' '+esc(i.unit)).join(' · ')+'</small>'+form(m.selected?'exclude':'include',m.id)+'<button>'+(m.selected?'Exclude':'Include')+'</button></form><details><summary>Remove meal</summary>'+form('remove',m.id)+'<button>Confirm removal</button></form></details></div>'
  html+='</section><section class="limits plan"><details><summary>Pantry · '+stock.length+'</summary>'+stock.map(row).join('')+'<small>Set total stock by ingredient and unit. Zero removes it.</small>'+form('stock')+fields+'<button>Set stock</button></form></details></section>'
  return html+'<section class="limits plan"><h2>Needed for selected meals</h2><small>Subtracts pantry, manual list items and checked purchases. Record each quantity once.</small>'+mixed.map(([n,u])=>'<p>'+esc(n)+' · '+esc([...u].join(' / '))+' · No unit conversion</p>').join('')+(missing.length?missing.map(row).join(''):'<p>No additional items needed.</p>')+form('sync')+'<button>Update grocery list</button></form><small>Replaces unchecked meal items only. Edited items become manual.</small></section>'
+}
+
+const flowKinds={income:'Expected income',regular:'Regular expense',irregular:'Irregular expense',saving:'Savings contribution'}
+async function forecastPage(db,user,q){
+ const month=validMonth(q.get('month'))?q.get('month'):new Date(Date.now()+36000000).toISOString().slice(0,7)
+ const scope=q.get('scope')==='shared'?'shared':'personal'
+ const plan=scope==='personal'?'Personal':'Shared'
+ const {results:rows}=await db.prepare('SELECT id,label,kind,cents FROM forecast_entries WHERE owner=? AND scope=? AND month=? ORDER BY label COLLATE NOCASE,id').bind(user,scope,month).all()
+ const total=kind=>rows.reduce((n,r)=>n+(r.kind===kind?r.cents:0),0)
+ const inflow=total('income'),expenses=total('regular')+total('irregular'),saving=total('saving')
+ const outflow=expenses+saving,net=inflow-outflow
+ const form=(action,key)=>'<form action="/live/forecast" method=post autocomplete=off><input type=hidden name=action value="'+action+'"><input type=hidden name=id value="'+key+'"><input type=hidden name=scope value="'+scope+'"><input type=hidden name=month value="'+month+'">'
+ const editor=r=>'<details><summary>'+(r?'Edit':'+ Add entry')+'</summary>'+form(r?'edit':'add',r?.id??crypto.randomUUID())+
+  '<label>Type<select required name=kind><option value="">Choose type</option>'+Object.entries(flowKinds).map(([k,title])=>'<option value="'+k+'" '+(r?.kind===k?'selected':'')+'>'+title+'</option>').join('')+'</select></label>'+
+  '<label>Label<input name=label required maxlength=96 value="'+esc(r?.label??'').replaceAll('"','&quot;')+'"></label>'+
+  '<label>Monthly amount · AUD<input required name=amount type=number inputmode=decimal min=0.01 max=99999999.99 step=0.01 value="'+(r?(r.cents/100).toFixed(2):'')+'"></label>'+
+  '<button>Save · '+plan+' · '+month+'</button></form>'+
+  (r?'<details><summary>Remove entry</summary>'+form('remove',r.id)+'<button>Confirm removal</button></form></details>':'')+'</details>'
+ let html='<style>.flow label :is(input,select){width:100%;display:block}.flow .pot{overflow-wrap:anywhere}.flow summary{min-height:44px}</style>'+
+  '<section class="limits flow"><form><input aria-label="Month" name=month type=month required value="'+month+'"><select aria-label="Planning scope" name=scope><option value=personal>Personal</option><option value=shared '+(scope==='shared'?'selected':'')+'>Shared</option></select><button>View</button></form>'+
+  '<small>Private forecast · '+plan+' · '+month+'</small>'+editor(null)+'</section>'
+ if(rows.length)html+='<article><small>Forecast net after savings · AUD</small><strong>'+cash(net)+'</strong><div class=split><span>Inflow '+cash(inflow)+'</span><span>Outflow '+cash(outflow)+'</span></div><div>Expenses '+cash(expenses)+' · Savings '+cash(saving)+'</div></article>'
+ else html+='<section class=empty>No entries for this month. Add expected income, expenses or savings.</section>'
+ html+='<small>Manual estimates for this month only. Outflow includes savings. No automatic repeats, bank activity, budgets or upcoming payments.</small>'
+ for(const [kind,title] of Object.entries(flowKinds)){
+  const group=rows.filter(r=>r.kind===kind)
+  if(group.length)html+='<h2 class=split><span>'+title+'</span><span>'+cash(total(kind))+'</span></h2><section class="limits flow">'+group.map(r=>'<div class=pot><div class=split><span>'+esc(r.label)+'</span><b>'+cash(r.cents)+'</b></div>'+editor(r)+'</div>').join('')+'</section>'
+ }
+ return html
 }
