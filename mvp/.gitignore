@@ -1,0 +1,7 @@
+/.openai/
+/dist/
+/.wrangler/
+*.sqlite*
+*.db*
+*.bak
+*.dump
