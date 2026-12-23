@@ -27,7 +27,7 @@ async function live(db,user,path){
  const title=future?future[0]:activity?'Transactions':'Overview'
  const latest=[s.newestBalance,s.transactionAsOf].filter(Boolean).sort().at(-1)
  const start=s.transactions?local(s.earliest):'',end=s.transactions?local(s.latest):''
- const coverage=s.transactions?'<p>'+start+(start===end?'':' – '+end)+' · Partial history</p>':''
+ const coverage=!activity&&s.transactions?'<p>'+start+(start===end?'':' – '+end)+' · Partial history</p>':''
  const method='<details class=method><summary>About these totals</summary><p>Amounts in AUD. Only imported debits are included. Pending holds are separate. Linked transfers and credits are excluded. Dates use Brisbane time. Older balances are more than two hours behind the latest snapshot.</p></details>'
  let body=''
  if(future){body='<section class=empty>'+future[1]+'</section>'}else if(!activity){
@@ -40,10 +40,23 @@ async function live(db,user,path){
  }
  }else{
  const {results}=await db.prepare(`SELECT e.description,e.amount,e.category,e.status,e.createdAt,e.transferAccountId IS NOT NULL AS linked,a.name AS source,a.ownership,b.name AS other FROM entries e JOIN accounts a ON a.owner=e.owner AND a.id=e.accountId LEFT JOIN accounts b ON b.owner=e.owner AND b.id=e.transferAccountId WHERE e.owner=? ORDER BY e.createdAt DESC,e.id LIMIT 200`).bind(user).all()
- body='<input autocomplete=off type=search aria-label="Search transactions" placeholder="Search description or account"><div class=tools><select aria-label="Ownership"><option value="">All accounts</option><option value=INDIVIDUAL>Personal</option><option value=JOINT>2Up</option></select><select aria-label="Status or type"><option value="">All activity</option><option value=SETTLED>Settled</option><option value=HELD>Pending</option><option value=transfer>Transfers</option></select></div><p id=count></p><section>'+results.map(t=>{
- const label=t.linked?'Transfer '+(t.amount<0?'to ':'from ')+esc(t.other||'linked account'):esc(t.category||'Uncategorised')
- return '<div class=row data-owner="'+(t.ownership==='JOINT'?'JOINT':'INDIVIDUAL')+'" data-kind="'+(t.status==='HELD'?'HELD':'SETTLED')+(t.linked?' transfer':'')+'"><div><b>'+esc(t.description)+'</b><small>'+stamp(t.createdAt)+' · '+esc(t.source)+'</small><small>'+label+'</small></div><div class=right><b class="'+(t.linked?'purple':t.amount>0?'green':'')+'">'+(t.amount>0?'+':'')+cash(t.amount)+'</b><small>'+(t.status==='HELD'?'Pending':'Settled')+'</small></div></div>'
- }).join('')+'</section>'
+ const today=Date.now(),groups=new Map()
+ const clock=new Intl.DateTimeFormat('en-AU',{timeZone:'Australia/Brisbane',hour:'numeric',minute:'2-digit'})
+ for(const t of results){
+  const day=local(t.createdAt)
+  if(!groups.has(day))groups.set(day,[])
+  groups.get(day).push(t)
+ }
+ const formatEntry=t=>{
+  const title=t.linked?'Transfer '+(t.amount<0?'to ':'from ')+(t.other||'linked account'):t.description.trim()
+  const parts=[t.source,t.linked?null:t.category].filter(Boolean).map(x=>x.trim())
+  const meta=parts.filter((x,i)=>x&&!title.toLowerCase().includes(x.toLowerCase())&&parts.findIndex(y=>y.toLowerCase()===x.toLowerCase())===i)
+  const search=esc([t.description,t.category,t.source,t.other].filter(Boolean).join(' ')).replaceAll('"','&quot;')
+  return '<div class=row data-search="'+search+'" data-owner="'+(t.ownership==='JOINT'?'JOINT':'INDIVIDUAL')+'" data-kind="'+(t.status==='HELD'?'HELD':'SETTLED')+(t.linked?' transfer':'')+'"><div><b>'+esc(title)+'</b><small>'+[clock.format(new Date(t.createdAt)),...meta.map(esc)].join(' · ')+'</small></div><div class=right><b class="'+(t.linked?'purple':t.amount>0?'green':'')+'">'+(t.amount>0?'+':'')+cash(t.amount)+'</b>'+(t.status==='HELD'?'<small class=hold>Pending</small>':'')+'</div></div>'
+ }
+ body='<input autocomplete=off type=search aria-label="Search transactions" placeholder="Search description or account"><div class=tools><select aria-label="Ownership"><option value="">All accounts</option><option value=INDIVIDUAL>Personal</option><option value=JOINT>2Up</option></select><select aria-label="Status or type"><option value="">All activity</option><option value=SETTLED>Settled</option><option value=HELD>Pending</option><option value=transfer>Transfers</option></select></div><details class=method><summary>Imported history</summary><p>'+local(results.at(-1)?.createdAt||today)+' – '+local(results[0]?.createdAt||today)+' · Brisbane time · AUD. '+(s.transactions>results.length?'Latest 200 only. ':'Partial history. ')+'Linked transfers are shown separately and excluded from spending.</p></details><p role=status id=count></p>'+
+ [...groups].map(([day,items])=>'<div class=day><h2>'+(day===local(today)?'Today':day===local(today-86400000)?'Yesterday':day)+'</h2><section>'+items.map(formatEntry).join('')+'</section></div>').join('')
+
  }
  return `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#075951"><meta name="apple-mobile-web-app-title" content="PocketNest"><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="icon" href="/nest-192.png"><link rel="apple-touch-icon" href="/nest-180.png"><title>PocketNest · ${title}</title><style>
  *{box-sizing:border-box}body{margin:auto;padding:22px 4% 60px;max-width:800px;background:#f5f6fb;color:#20213d;font:16px/1.45 system-ui;font-variant-numeric:tabular-nums}header,nav,.tools,.row{display:flex;gap:9px;justify-content:space-between;align-items:center}header b{font-size:21px}a{color:#5840bf;font-weight:600;text-decoration:none;font-size:14px}nav{margin:20px 0;background:#e7e8f4;padding:5px;border-radius:14px}nav a{flex:1;text-align:center;padding:11px 0;color:#515570}nav [aria-current=page]{background:white;border-radius:10px;color:#563ac0}h1{font-size:28px;letter-spacing:-1px;margin:16px 0 4px}h2{font-size:19px;margin:22px 0 8px}small,p{display:block;color:#595f78;font-size:14px}p{margin:6px 0 14px}article,section{background:white;border-radius:18px;padding:0 16px}article{background:linear-gradient(115deg,#28244e,#49358d);color:white;padding:22px}article small{color:#dcd9fd}strong{display:block;font-size:32px;color:#baf3d6;margin:5px 0}.row{padding:15px 0;overflow-wrap:anywhere;border-bottom:1px solid #eceef4}.row:last-child{border:none}.row>div:first-child{flex:1;min-width:0}.row>:last-child{max-width:45%;text-align:right}.green{color:#087151}.purple{color:#6944bd}[hidden]{display:none}input,select{width:100%;min-width:0;padding:12px;border:1px solid #d6d8e6;background:white;border-radius:12px;font:inherit;color:inherit}.tools{margin:9px 0}select{font-size:14px}footer{margin-top:24px}
@@ -52,6 +65,7 @@ async function live(db,user,path){
  article{background:linear-gradient(120deg,#064841,#08756a)}article small,strong{color:#fff5db}p,small{color:#536963}section{border:1px solid #ede9dd}a,summary,nav a{color:#315d57}nav{background:#efece1}nav [aria-current=page],nav details:has([aria-current=page]) summary{color:#06534b;background:#ccefe1;border-radius:14px}
  nav>a,nav summary{display:flex;justify-content:center;align-items:center;gap:6px;list-style:none}nav summary::-webkit-details-marker{display:none}nav svg{width:21px;height:21px}nav details div{z-index:2}
  @media(max-width:700px){body{padding-bottom:calc(110px + env(safe-area-inset-bottom))}h1{margin-top:22px}nav{position:fixed;inset:auto 0 0;z-index:5;margin:0;background:#fffef9;border-top:1px solid #e7e6dc;border-radius:0;padding:7px 4px calc(7px + env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(4,1fr)}nav>a,nav summary{font-size:13px;flex-direction:column;gap:3px;padding:7px 0}nav details div{bottom:calc(100% + 14px);right:5px}nav svg{width:23px;height:23px}header b{font-size:19px}header img{width:32px;height:32px}}
+ .day h2{font-size:15px;color:#365f59;margin:15px 2px 6px}.day .row{padding:11px 0;font-size:15px}.day section{padding:0 12px}.day small{font-size:13px;margin-top:2px}.day .hold{background:#fff0ce;color:#854d02;padding:2px 7px;border-radius:7px;width:fit-content;margin-left:auto}.day .right{flex-shrink:0}.day .purple{color:#5261a2}#count:empty{display:none}.tools+.method summary{padding:3px 0}h1{margin-bottom:12px}
  </style><header><b><img src="/nest-192.png" alt="" width=38 height=38>PocketNest</b><small>${latest?'Synced '+stamp(latest)+' AEST':'Private'}</small></header>
  <nav aria-label="Main">${[['/','Home','M3 10L12 3L21 10V21H15V14H9V21H3Z'],['/live/transactions','Activity','M4 6H20M4 12H15M4 18H18'],['/live/budgets','Budgets','M11 3A9 9 0 1 0 21 13H11ZM15 3V9H21Q20 4 15 3Z']].map(([url,label,d])=>'<a href="'+url+'" aria-current="'+((path==='/live'?'/':path)===url?'page':'false')+'">'+glyph(d)+label+'</a>').join('')}
  <details><summary>${glyph('M5 12h.1M12 12h.1M19 12h.1',4)}More</summary><div>${Object.entries(planning).slice(1).map(([url,[name]])=>'<a href="'+url+'" aria-current="'+(path===url?'page':'false')+'">'+name+'</a>').join('')}</div></details></nav>
@@ -64,10 +78,12 @@ async function live(db,user,path){
  function filter(){
  let n=0
  for(const el of rows){
- el.hidden=!!((scope.value&&scope.value!==el.dataset.owner)||!el.dataset.kind.includes(kind.value)||!el.textContent.toLowerCase().includes(input.value.toLowerCase().trim()))
+ el.hidden=!!((scope.value&&scope.value!==el.dataset.owner)||!el.dataset.kind.includes(kind.value)||!(el.dataset.search+' '+el.textContent).toLowerCase().includes(input.value.toLowerCase().trim()))
  if(!el.hidden)n++
  }
- document.getElementById('count').textContent=n+' shown · Latest '+rows.length+' imported records'
+ for(const group of document.querySelectorAll('.day'))group.hidden=!group.querySelector('.row:not([hidden])')
+ document.getElementById('count').textContent=n===0?'No matching transactions':n===rows.length?'':n+' matching'
+
  }
  input.oninput=scope.onchange=kind.onchange=filter;filter()
  }

@@ -61,3 +61,17 @@ for(const size of [180,192,512]){
 }
 assert(home.includes('PocketNest')&&!home.includes('FinBud'))
 console.log('Manifest, icon sizes and title passed')
+const now=Date.now
+try{
+ Date.now=()=>Date.parse('2026-04-06T14:30:00Z')
+ const outgoing={...t,id:'outgoing',accountId:'second',transferAccountId:'saver',amount:-5300,status:'SETTLED',description:'Transfer to Test',createdAt:'2026-04-06T13:59:00Z',settledAt:'2026-04-06T13:59:00Z',asOf:'2026-04-06T14:05:00Z'}
+ const incoming={...outgoing,id:'incoming',accountId:'saver',transferAccountId:'second',amount:5300,description:'Transfer from Everyday',createdAt:'2026-04-06T14:00:00Z',settledAt:'2026-04-06T14:00:00Z'}
+ assert.equal((await send([outgoing,incoming])).isError,false)
+ const page=await (await call('/live/transactions','test')).text()
+ assert.match(page,/<h2>Today<\/h2>.*Transfer from Everyday.*12:00.*<h2>Yesterday<\/h2>.*Transfer to Test.*11:59/)
+ assert.equal((page.match(/class=hold>/g)||[]).length,2)
+ assert.equal((page.match(/class=row data-search/g)||[]).length,5)
+ assert(!page.includes('<small>Settled')&&!page.includes(' UTC'))
+ assert.match(await (await call('/','test')).text(),/Settled debits<\/small><strong>\$3\.01/)
+ console.log('Local midnight, transfer legs, pending badges and unchanged spend passed')
+}finally{Date.now=now}
