@@ -17,6 +17,7 @@ async function summary(db,user){
 const planning={
  '/live/budgets':['Budgets','Monthly limits are unavailable. Check settled debits on Overview or review individual purchases in Transactions.'],
  '/live/savers':['Savings'],
+ '/live/groceries':['Groceries'],
  '/live/upcoming':['Upcoming','Scheduled bills are unavailable. Pending transactions show card holds already recorded by the bank.'],
  '/live/insights':['Monthly review','Monthly comparisons are unavailable. Overview shows all imported dates together.']
 }
@@ -33,7 +34,7 @@ async function live(db,user,path,q){
  const coverage=!budgets&&!savings&&!activity&&s.transactions?'<p>'+start+(start===end?'':' – '+end)+' · Partial history</p>':''
  const method='<details class=method><summary>About these totals</summary><p>Amounts in AUD. Only imported debits are included. Pending holds are separate. Linked transfers and credits are excluded. Dates use Brisbane time. Older balances are more than two hours behind the latest snapshot.</p></details>'
  let body=''
- if(budgets){body=await budgetView(db,user,q,review)}else if(path==='/live/upcoming'){body=await upcomingView(db,user,q)}else if(future){body='<section class=empty>'+future[1]+'</section>'}else if(savings){
+ if(path==='/live/groceries'){body=await groceryView(db,user,q)}else if(budgets){body=await budgetView(db,user,q,review)}else if(path==='/live/upcoming'){body=await upcomingView(db,user,q)}else if(future){body='<section class=empty>'+future[1]+'</section>'}else if(savings){
  const {results}=await db.prepare(`SELECT a.name,a.balance,a.ownership,m.goalAmount,m.goalDate,m.autoTransferEnabled,m.autoTransferPaused
  FROM accounts a LEFT JOIN saver_metadata m ON a.owner=m.owner AND a.id=m.accountId AND a.ownership=m.ownership
  WHERE a.owner=? AND a.type='SAVER' ORDER BY a.balance DESC,a.name`).bind(user).all()
@@ -198,4 +199,33 @@ async function upcomingView(db,user,q){
   html+='</section>'
  }
  return html+'<small>Up totals include unpaid debits and incoming home loan repayments. Account views can overlap.</small>'
+}
+
+async function groceryView(db,user,q){
+ const scope=q.get('scope')==='shared'?'shared':'personal'
+ const {results:items}=await db.prepare('SELECT * FROM groceries WHERE owner=? AND scope=? ORDER BY done,name COLLATE NOCASE,id').bind(user,scope).all()
+ const open=items.filter(i=>!i.done)
+ const cost=i=>Math.round(i.quantity*i.price/1000)
+ const attr=x=>esc(x).replaceAll('"','&quot;')
+ const form=(key,action)=>'<form method=post autocomplete=off action="/live/groceries"><input type=hidden name=scope value="'+scope+'"><input type=hidden name=id value="'+attr(key)+'"><input type=hidden name=action value="'+action+'">'
+ const field=(label,k,v,opts='maxlength=96')=>'<label>'+label+'<input name='+k+' value="'+attr(v??'')+'" '+opts+'></label>'
+ const editor=i=>'<details><summary>'+(i?'Edit item':'+ Add item')+'</summary>'+form(i?.id??crypto.randomUUID(),i?'edit':'add')+
+  field('Item','name',i?.name,'required maxlength=96')+field('Quantity','quantity',i?i.quantity/1000:1,'type=number required min=0.001 step=0.001 max=999.999')+
+  field('Unit or pack','unit',i?.unit??'each','required maxlength=16')+
+  field('Estimated AUD per unit','price',i?.price!=null?(i.price/100).toFixed(2):'','type=number min=0 step=0.01 max=99999.99')+
+  '<details><summary>Store, source &amp; date</summary>'+field('Store','store',i?.store)+field('Source label','source',i?.source)+field('Price date','pricedOn',i?.pricedOn,'type=date')+'</details><button>'+(i?'Save changes':'Add item')+'</button></form>'+
+  (i?'<details><summary>Remove item</summary>'+form(i.id,'remove')+'<button>Confirm removal</button></form></details>':'')+'</details>'
+ let html='<style>.shop form>details{width:100%}.shop input{display:block;width:100%}.shop .tick{display:inline-flex;margin:0}.shop .tick button{padding:0 12px}.shop small{overflow-wrap:anywhere}.shop .choice{padding:10px;border-radius:10px}.shop [aria-current=page]{background:#ccefe1}</style><section class="limits shop"><div class=split>'+
+ ['personal','shared'].map(k=>'<a class=choice href="?scope='+k+'" aria-current="'+(scope===k?'page':'false')+'">'+(k==='personal'?'Personal':'Shared')+'</a>').join('')+'</div><small>Private planning lists · Only you have access</small>'+editor(null)+'</section>'
+ if(!items.length)return html+'<section class=empty>This list is empty.</section>'
+ html+='<article><small>Estimated subtotal · Still to buy</small><strong>'+cash(open.reduce((n,i)=>n+cost(i),0))+'</strong><div>'+open.length+' remaining · '+open.filter(i=>i.price===null).length+' unpriced</div></article>'
+ for(const done of [0,1]){
+  const rows=items.filter(i=>i.done===done)
+  if(!rows.length)continue
+  html+='<h2>'+(done?'Checked off':'To buy')+'</h2><section class="limits shop">'+rows.map(i=>{
+   const meta=[i.quantity/1000+' '+i.unit,i.price===null?'':cash(i.price)+' per '+i.unit,i.store,i.source,i.pricedOn].filter(Boolean).map(esc).join(' · ')
+   return '<div class=pot><div class=split><b>'+esc(i.name)+'</b><b>'+(i.price===null?'Unpriced':cash(cost(i)))+'</b></div><small>'+meta+'</small><div class=split>'+form(i.id,done?'restore':'check').replace('<form ','<form class=tick ')+'<button aria-label="'+(done?'Restore ':'Check off ')+attr(i.name)+'">'+(done?'Restore':'Check off')+'</button></form>'+editor(i)+'</div></div>'
+  }).join('')+'</section>'
+ }
+ return html
 }

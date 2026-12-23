@@ -43,6 +43,7 @@ export default {async fetch(req,env){
   try{return new Response(await live(env.DB,owner,path,new URL(req.url).searchParams),{headers:{...headers,'content-type':'text/html; charset=utf-8'}})}
   catch{return new Response('Private accounts are temporarily unavailable. Please reload shortly.',{status:503,headers})}
  }
+ if(path==='/live/groceries'&&req.method==='POST')return await saveGrocery(req,env.DB,owner)
  if(path==='/live/budgets'&&req.method==='POST')return await saveBudget(req,env.DB,owner)
  if(path!=='/mcp'||req.method!=='POST')return reply({},404);
  if(req.headers.has('origin')||req.headers.get('content-type')?.split(';')[0]!=='application/json')return reply({},403);
@@ -103,4 +104,31 @@ async function storeUpcoming(db,user,x){
  ON CONFLICT(owner,accountId) DO UPDATE SET asOf=excluded.asOf,payload=excluded.payload
  WHERE excluded.asOf>upcoming_snapshots.asOf RETURNING asOf`).bind(user,x.accountId,asOf,JSON.stringify(x)).first()
  return done(written?'Upcoming snapshot saved':'Unchanged. An equal or newer snapshot exists.')
+}
+
+async function saveGrocery(req,db,user){
+ if(req.headers.get('origin')!==new URL(req.url).origin||req.headers.get('content-type')?.split(';')[0]!=='application/x-www-form-urlencoded')return reply({},403)
+ const raw=await req.text(),form=new URLSearchParams(raw)
+ const bad=()=>reply({error:'Invalid grocery item. Check quantity, price and date.'},400)
+ const get=k=>form.get(k)?.trim()||''
+ const [scope,key,action]=['scope','id','action'].map(get)
+ if(raw.length>4096||!['personal','shared'].includes(scope)||!valid(id,key)||form.size!==new Set(form.keys()).size)return bad()
+ const where=' WHERE owner=? AND scope=? AND id=?'
+ const args=[user,scope,key]
+ let stmt
+ if(['check','restore','remove'].includes(action)&&form.size===3){
+  stmt=action==='remove'?db.prepare('DELETE FROM groceries'+where).bind(...args):
+   db.prepare('UPDATE groceries SET done=?'+where).bind(Number(action==='check'),...args)
+ }else if(['add','edit'].includes(action)){
+  const fields=['name','quantity','unit','price','store','source','pricedOn']
+  if(form.size!==10||fields.some(k=>!form.has(k)))return bad()
+  const [name,qty,unit,price,store,source,day]=fields.map(get)
+  if(!valid(str,name)||!valid(str,unit)||unit.length>16||[store,source].some(x=>x&&!valid(str,x))||
+    !/^\d{1,3}(?:\.\d{1,3})?$/.test(qty)||Number(qty)<=0||price&&!/^\d{1,5}(?:\.\d{1,2})?$/.test(price)||day&&!valid(dayField,day))return bad()
+  const values=[name,Math.round(Number(qty)*1000),unit,price?Math.round(Number(price)*100):null,store,source,day]
+  stmt=action==='add'?db.prepare('INSERT INTO groceries(owner,scope,id,name,quantity,unit,price,store,source,pricedOn) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(owner,scope,id) DO NOTHING').bind(...args,...values):
+   db.prepare('UPDATE groceries SET name=?,quantity=?,unit=?,price=?,store=?,source=?,pricedOn=?'+where).bind(...values,...args)
+ }else return bad()
+ await stmt.run()
+ return new Response(null,{status:303,headers:{...headers,location:'/live/groceries?scope='+scope}})
 }
