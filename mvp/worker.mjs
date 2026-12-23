@@ -24,10 +24,15 @@ function statement(db,owner,s,x){
  const sql='INSERT INTO '+table+'(owner,'+cols.join(',')+') VALUES (?,'+cols.map(()=>'?').join(',')+') ON CONFLICT(owner,id) DO UPDATE SET '+update+' WHERE excluded.asOf>='+table+'.asOf'+guard;
  return db.prepare(sql).bind(owner,...cols.map(k=>x[k]&&s.properties[k]===date?new Date(x[k]).toISOString():k==='settledAt'&&x[k]?new Date(x[k]).toISOString():x[k]))
 }
-const headers={'cache-control':'private, no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"};
+const headers={'cache-control':'private, no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; manifest-src 'self'; img-src 'self' data:; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"};
 const reply=(x,status=200)=>Response.json(x,{status,headers});
 export default {async fetch(req,env){
  const owner=req.headers.get('oai-authenticated-user-id')?.trim(),path=new URL(req.url).pathname;
+ if(req.method==='GET'&&path==='/manifest.webmanifest')return new Response(JSON.stringify({
+ id:'/',name:'PocketNest',short_name:'PocketNest',display:'standalone',scope:'/',start_url:'/',theme_color:'#075951',background_color:'#fffbf1',
+ icons:[192,512].flatMap(n=>['any','maskable'].map(purpose=>({src:'/nest-'+n+'.png',sizes:n+'x'+n,type:'image/png',purpose})))
+ }),{headers:{...headers,'content-type':'application/manifest+json'}})
+ if(req.method==='GET'&&Object.hasOwn(icons,path))return new Response(Uint8Array.from(atob(icons[path]),c=>c.charCodeAt(0)),{headers:{...headers,'content-type':'image/png'}})
  if(!owner)return reply({error:'Unauthorized'},401);
  try{
  if(req.method==='GET'&&['/','/live','/live/transactions',...Object.keys(planning)].includes(path)){

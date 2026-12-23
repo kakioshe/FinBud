@@ -48,3 +48,16 @@ for(const path of ['/demo','/demo.html','/index.html'])assert.equal((await call(
 assert(!/fictional|demo|Poppy Basket|Simulate sync/i.test(readFileSync('dist/server/index.js','utf8')))
 assert((await (await call('/','other')).text()).includes('No imports yet'))
 console.log('Authenticated root, aliases, empty states and demo removal passed')
+const manifest=await (await call('/manifest.webmanifest','test')).json()
+assert.equal(manifest.display,'standalone')
+assert.equal(manifest.start_url,'/')
+assert.equal(manifest.name,'PocketNest')
+for(const size of [180,192,512]){
+ const res=await call('/nest-'+size+'.png','test')
+ const png=Buffer.from(await res.arrayBuffer())
+ assert.equal(png.readUInt32BE(16),size)
+ assert.equal(png.readUInt32BE(20),size)
+ if(size!==180)assert(manifest.icons.some(i=>i.sizes===size+'x'+size&&i.purpose==='maskable'))
+}
+assert(home.includes('PocketNest')&&!home.includes('FinBud'))
+console.log('Manifest, icon sizes and title passed')
