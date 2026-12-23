@@ -43,6 +43,7 @@ export default {async fetch(req,env){
   try{return new Response(await live(env.DB,owner,path,new URL(req.url).searchParams),{headers:{...headers,'content-type':'text/html; charset=utf-8'}})}
   catch{return new Response('Private accounts are temporarily unavailable. Please reload shortly.',{status:503,headers})}
  }
+ if(path==='/live/meals'&&req.method==='POST')return await mealPost(req,env.DB,owner)
  if(path==='/live/groceries'&&req.method==='POST')return await saveGrocery(req,env.DB,owner)
  if(path==='/live/budgets'&&req.method==='POST')return await saveBudget(req,env.DB,owner)
  if(path!=='/mcp'||req.method!=='POST')return reply({},404);
@@ -118,7 +119,7 @@ async function saveGrocery(req,db,user){
  let stmt
  if(['check','restore','remove'].includes(action)&&form.size===3){
   stmt=action==='remove'?db.prepare('DELETE FROM groceries'+where).bind(...args):
-   db.prepare('UPDATE groceries SET done=?'+where).bind(Number(action==='check'),...args)
+   db.prepare('UPDATE groceries SET generated=0,done=?'+where).bind(Number(action==='check'),...args)
  }else if(['add','edit'].includes(action)){
   const fields=['name','quantity','unit','price','store','source','pricedOn']
   if(form.size!==10||fields.some(k=>!form.has(k)))return bad()
@@ -127,8 +128,88 @@ async function saveGrocery(req,db,user){
     !/^\d{1,3}(?:\.\d{1,3})?$/.test(qty)||Number(qty)<=0||price&&!/^\d{1,5}(?:\.\d{1,2})?$/.test(price)||day&&!valid(dayField,day))return bad()
   const values=[name,Math.round(Number(qty)*1000),unit,price?Math.round(Number(price)*100):null,store,source,day]
   stmt=action==='add'?db.prepare('INSERT INTO groceries(owner,scope,id,name,quantity,unit,price,store,source,pricedOn) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(owner,scope,id) DO NOTHING').bind(...args,...values):
-   db.prepare('UPDATE groceries SET name=?,quantity=?,unit=?,price=?,store=?,source=?,pricedOn=?'+where).bind(...values,...args)
+   db.prepare('UPDATE groceries SET generated=0,name=?,quantity=?,unit=?,price=?,store=?,source=?,pricedOn=?'+where).bind(...values,...args)
  }else return bad()
  await stmt.run()
  return new Response(null,{status:303,headers:{...headers,location:'/live/groceries?scope='+scope}})
+}
+
+const normal=s=>s.normalize('NFKC').trim().replace(/\s+/gu,' ').toLowerCase()
+const foodKey=i=>JSON.stringify([normal(i.name),normal(i.unit)])
+async function mealPlan(db,user,scope){
+ const read=async sql=>(await db.prepare(sql).bind(user,scope).all()).results
+ const meals=await read('SELECT * FROM meals WHERE owner=? AND scope=? ORDER BY day,name')
+ const stock=await read('SELECT * FROM pantry WHERE owner=? AND scope=? ORDER BY name')
+ const cart=await read('SELECT * FROM groceries WHERE owner=? AND scope=?')
+ const needs=new Map(),units=new Map()
+ for(const m of meals){
+  m.ingredients=JSON.parse(m.ingredients)
+  if(!m.selected)continue
+  for(const i of m.ingredients){
+   const k=foodKey(i)
+   if(!needs.has(k))needs.set(k,{...i,quantity:0})
+   needs.get(k).quantity+=i.quantity*m.servings
+   if(!units.has(i.name))units.set(i.name,new Set())
+   units.get(i.name).add(i.unit)
+  }
+ }
+ const generated=cart.filter(i=>i.generated&&!i.done)
+ for(const i of [...stock,...cart.filter(i=>!i.generated||i.done)]){
+  units.get(normal(i.name))?.add(normal(i.unit))
+  const need=needs.get(foodKey(i))
+  if(need)need.quantity-=i.quantity
+ }
+ return {meals,stock,generated,missing:[...needs.values()].filter(i=>i.quantity>0),mixed:[...units].filter(([,u])=>u.size>1)}
+}
+async function mealPost(req,db,user){
+ if(req.headers.get('origin')!==new URL(req.url).origin||req.headers.get('content-type')?.split(';')[0]!=='application/x-www-form-urlencoded')return reply({},403)
+ const raw=await req.text(),f=new URLSearchParams(raw),get=k=>(f.get(k)||'').trim()
+ const scope=get('scope'),action=get('action'),key=get('id')
+ const bad=()=>reply({error:'Check meal, date, servings and ingredient quantities.'},400)
+ if(raw.length>20000||!['personal','shared'].includes(scope))return bad()
+ const args=[user,scope]
+ const food=(n,q,u)=>{
+  const name=normal(n),unit=normal(u)
+  if(!valid(str,name)||!valid(str,unit)||unit.length>16||!/^\d{1,3}(?:\.\d{1,3})?$/.test(q))return null
+  return {name,unit,quantity:Math.round(Number(q)*1000)}
+ }
+ if(action==='stock'){
+  const i=food(get('food'),get('qty'),get('unit'))
+  if(!i)return bad()
+  const p=[...args,i.name,i.unit]
+  if(i.quantity)await db.prepare('INSERT INTO pantry VALUES(?,?,?,?,?) ON CONFLICT(owner,scope,name,unit) DO UPDATE SET quantity=excluded.quantity').bind(...p,i.quantity).run()
+  else await db.prepare('DELETE FROM pantry WHERE owner=? AND scope=? AND name=? AND unit=?').bind(...p).run()
+ }else if(action==='meal'&&valid(id,key)){
+  const name=get('name'),day=get('day'),servings=get('servings')
+  if(!valid(str,name)||!valid(dayField,day)||!/^([1-9]|[1-9][0-9])$/.test(servings))return bad()
+  const names=f.getAll('food'),qty=f.getAll('qty'),units=f.getAll('unit'),ingredients=[]
+  if(names.length>24||names.length!==qty.length||names.length!==units.length)return bad()
+  for(const [j,n] of names.entries()){
+   if(!n.trim()&&!qty[j]&&!units[j].trim())continue
+   const i=food(n,qty[j],units[j])
+   if(!i?.quantity)return bad()
+   ingredients.push(i)
+  }
+  if(!ingredients.length)return bad()
+  await db.prepare('INSERT INTO meals(owner,scope,id,name,day,servings,ingredients) VALUES(?,?,?,?,?,?,?) ON CONFLICT(owner,scope,id) DO NOTHING').bind(...args,key,name,day,Number(servings),JSON.stringify(ingredients)).run()
+ }else if(['include','exclude','remove'].includes(action)&&valid(id,key)){
+  const where=' WHERE owner=? AND scope=? AND id=?'
+  if(action==='remove')await db.prepare('DELETE FROM meals'+where).bind(...args,key).run()
+  else await db.prepare('UPDATE meals SET selected=?'+where).bind(Number(action==='include'),...args,key).run()
+ }else if(action==='sync'){
+  const {missing,generated}=await mealPlan(db,user,scope)
+  if(missing.length>80||missing.some(i=>i.quantity>999999))return reply({error:'Select fewer meals or use larger units.'},400)
+  const existing=new Map(generated.map(i=>[foodKey(i),i]))
+  const ops=[]
+  for(const i of missing){
+   const k=foodKey(i),old=existing.get(k)
+   existing.delete(k)
+   if(old?.quantity===i.quantity)continue
+   if(old)ops.push(db.prepare('UPDATE groceries SET quantity=? WHERE owner=? AND scope=? AND id=? AND generated=1 AND done=0').bind(i.quantity,...args,old.id))
+   else ops.push(db.prepare("INSERT INTO groceries(owner,scope,id,name,quantity,unit,store,source,pricedOn,generated) VALUES(?,?,?,?,?,?,'','','',1)").bind(...args,crypto.randomUUID(),i.name,i.quantity,i.unit))
+  }
+  for(const i of existing.values())ops.push(db.prepare('DELETE FROM groceries WHERE owner=? AND scope=? AND id=? AND generated=1 AND done=0').bind(...args,i.id))
+  if(ops.length)await db.batch(ops)
+ }else return bad()
+ return new Response(null,{status:303,headers:{...headers,location:'/live/'+(action==='sync'?'groceries':'meals')+'?scope='+scope}})
 }

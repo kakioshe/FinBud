@@ -17,6 +17,7 @@ async function summary(db,user){
 const planning={
  '/live/budgets':['Budgets','Monthly limits are unavailable. Check settled debits on Overview or review individual purchases in Transactions.'],
  '/live/savers':['Savings'],
+ '/live/meals':['Meals & pantry'],
  '/live/groceries':['Groceries'],
  '/live/upcoming':['Upcoming','Scheduled bills are unavailable. Pending transactions show card holds already recorded by the bank.'],
  '/live/insights':['Monthly review','Monthly comparisons are unavailable. Overview shows all imported dates together.']
@@ -34,7 +35,7 @@ async function live(db,user,path,q){
  const coverage=!budgets&&!savings&&!activity&&s.transactions?'<p>'+start+(start===end?'':' – '+end)+' · Partial history</p>':''
  const method='<details class=method><summary>About these totals</summary><p>Amounts in AUD. Only imported debits are included. Pending holds are separate. Linked transfers and credits are excluded. Dates use Brisbane time. Older balances are more than two hours behind the latest snapshot.</p></details>'
  let body=''
- if(path==='/live/groceries'){body=await groceryView(db,user,q)}else if(budgets){body=await budgetView(db,user,q,review)}else if(path==='/live/upcoming'){body=await upcomingView(db,user,q)}else if(future){body='<section class=empty>'+future[1]+'</section>'}else if(savings){
+ if(path==='/live/meals'){body=await mealPage(db,user,q)}else if(path==='/live/groceries'){body=await groceryView(db,user,q)}else if(budgets){body=await budgetView(db,user,q,review)}else if(path==='/live/upcoming'){body=await upcomingView(db,user,q)}else if(future){body='<section class=empty>'+future[1]+'</section>'}else if(savings){
  const {results}=await db.prepare(`SELECT a.name,a.balance,a.ownership,m.goalAmount,m.goalDate,m.autoTransferEnabled,m.autoTransferPaused
  FROM accounts a LEFT JOIN saver_metadata m ON a.owner=m.owner AND a.id=m.accountId AND a.ownership=m.ownership
  WHERE a.owner=? AND a.type='SAVER' ORDER BY a.balance DESC,a.name`).bind(user).all()
@@ -216,16 +217,29 @@ async function groceryView(db,user,q){
   '<details><summary>Store, source &amp; date</summary>'+field('Store','store',i?.store)+field('Source label','source',i?.source)+field('Price date','pricedOn',i?.pricedOn,'type=date')+'</details><button>'+(i?'Save changes':'Add item')+'</button></form>'+
   (i?'<details><summary>Remove item</summary>'+form(i.id,'remove')+'<button>Confirm removal</button></form></details>':'')+'</details>'
  let html='<style>.shop form>details{width:100%}.shop input{display:block;width:100%}.shop .tick{display:inline-flex;margin:0}.shop .tick button{padding:0 12px}.shop small{overflow-wrap:anywhere}.shop .choice{padding:10px;border-radius:10px}.shop [aria-current=page]{background:#ccefe1}</style><section class="limits shop"><div class=split>'+
- ['personal','shared'].map(k=>'<a class=choice href="?scope='+k+'" aria-current="'+(scope===k?'page':'false')+'">'+(k==='personal'?'Personal':'Shared')+'</a>').join('')+'</div><small>Private planning lists · Only you have access</small>'+editor(null)+'</section>'
+ ['personal','shared'].map(k=>'<a class=choice href="?scope='+k+'" aria-current="'+(scope===k?'page':'false')+'">'+(k==='personal'?'Personal':'Shared')+'</a>').join('')+'</div><small>Private planning lists · Only you have access</small><a href="/live/meals?scope='+scope+'">Meals &amp; pantry →</a>'+editor(null)+'</section>'
  if(!items.length)return html+'<section class=empty>This list is empty.</section>'
  html+='<article><small>Estimated subtotal · Still to buy</small><strong>'+cash(open.reduce((n,i)=>n+cost(i),0))+'</strong><div>'+open.length+' remaining · '+open.filter(i=>i.price===null).length+' unpriced</div></article>'
  for(const done of [0,1]){
   const rows=items.filter(i=>i.done===done)
   if(!rows.length)continue
   html+='<h2>'+(done?'Checked off':'To buy')+'</h2><section class="limits shop">'+rows.map(i=>{
-   const meta=[i.quantity/1000+' '+i.unit,i.price===null?'':cash(i.price)+' per '+i.unit,i.store,i.source,i.pricedOn].filter(Boolean).map(esc).join(' · ')
+   const meta=[i.generated?'Meal plan':'',i.quantity/1000+' '+i.unit,i.price===null?'':cash(i.price)+' per '+i.unit,i.store,i.source,i.pricedOn].filter(Boolean).map(esc).join(' · ')
    return '<div class=pot><div class=split><b>'+esc(i.name)+'</b><b>'+(i.price===null?'Unpriced':cash(cost(i)))+'</b></div><small>'+meta+'</small><div class=split>'+form(i.id,done?'restore':'check').replace('<form ','<form class=tick ')+'<button aria-label="'+(done?'Restore ':'Check off ')+attr(i.name)+'">'+(done?'Restore':'Check off')+'</button></form>'+editor(i)+'</div></div>'
   }).join('')+'</section>'
  }
  return html
+}
+
+async function mealPage(db,user,q){
+ const scope=q.get('scope')==='shared'?'shared':'personal'
+ const {meals,stock,missing,mixed}=await mealPlan(db,user,scope)
+ const form=(action,key='')=>'<form method=post autocomplete=off action="/live/meals"><input type=hidden name=scope value="'+scope+'"><input type=hidden name=action value="'+action+'"><input type=hidden name=id value="'+key+'">'
+ const fields='<fieldset><input aria-label="Ingredient" name=food maxlength=96 placeholder="Ingredient"><input aria-label="Quantity" name=qty type=number min=0 max=999.999 step=0.001 placeholder="Qty"><input aria-label="Unit" name=unit maxlength=16 placeholder="Unit"></fieldset>'
+ const row=i=>'<div class="split pot"><b>'+esc(i.name)+'</b><span>'+i.quantity/1000+' '+esc(i.unit)+'</span></div>'
+ let html='<style>.plan fieldset{display:grid;grid-template-columns:2fr 1fr 1fr;gap:4px;width:100%;min-width:0;border:none;padding:0;margin:0}.plan input{width:100%;padding:8px}.plan small{overflow-wrap:anywhere}.plan form>details{width:100%}</style><section class="limits plan"><div class=split><b>'+(scope==='shared'?'Shared':'Personal')+' plan</b><a href="?scope='+(scope==='shared'?'personal':'shared')+'">Switch list</a></div><a href="/live/groceries?scope='+scope+'">View groceries →</a></section>'
+ html+='<section class="limits plan"><details><summary>+ Plan a meal</summary>'+form('meal',crypto.randomUUID())+'<label>Meal<input required name=name maxlength=96></label><label>Date<input required type=date name=day></label><label>Servings<input name=servings type=number required min=1 max=99 value=1></label><small>Ingredients per serving</small>'+fields+'<button type=button onclick="this.before(this.form.querySelector(\'fieldset\').cloneNode(true));this.previousElementSibling.querySelectorAll(\'input\').forEach(i=>i.value=\'\');if(this.form.querySelectorAll(\'fieldset\').length>=24)this.disabled=true">+ Ingredient</button><button>Save meal</button></form></details>'
+ for(const m of meals)html+='<div class=pot><b>'+esc(m.name)+'</b><small>'+m.day+' · '+m.servings+' servings · '+(m.selected?'Selected':'Excluded')+'</small><small>'+m.ingredients.map(i=>esc(i.name)+' × '+i.quantity*m.servings/1000+' '+esc(i.unit)).join(' · ')+'</small>'+form(m.selected?'exclude':'include',m.id)+'<button>'+(m.selected?'Exclude':'Include')+'</button></form><details><summary>Remove meal</summary>'+form('remove',m.id)+'<button>Confirm removal</button></form></details></div>'
+ html+='</section><section class="limits plan"><details><summary>Pantry · '+stock.length+'</summary>'+stock.map(row).join('')+'<small>Set total stock by ingredient and unit. Zero removes it.</small>'+form('stock')+fields+'<button>Set stock</button></form></details></section>'
+ return html+'<section class="limits plan"><h2>Needed for selected meals</h2><small>Subtracts pantry, manual list items and checked purchases. Record each quantity once.</small>'+mixed.map(([n,u])=>'<p>'+esc(n)+' · '+esc([...u].join(' / '))+' · No unit conversion</p>').join('')+(missing.length?missing.map(row).join(''):'<p>No additional items needed.</p>')+form('sync')+'<button>Update grocery list</button></form><small>Replaces unchecked meal items only. Edited items become manual.</small></section>'
 }
