@@ -41,7 +41,7 @@ const report=JSON.parse((await (await call('/mcp','test',{jsonrpc:'2.0',id:1,met
 assert(report.statusCountsMatch&&report.held===2&&report.settled===1&&report.linkedTransferRows===1&&!JSON.stringify(report).includes('test1'))
 console.log('Isolated summary, routing, escaping, transfer and ownership checks passed')
 assert.equal(home,await (await call('/live','test')).text())
-for(const path of ['/live/upcoming','/live/insights']){
+for(const path of ['/live/upcoming']){
  assert.equal((await call(path,null)).status,401)
  const page=await (await call(path,'test')).text()
  assert(page.includes('unavailable')&&!page.includes('Everyday'))
@@ -112,3 +112,14 @@ assert.match(await budgetPage('JOINT','2026-05'),/No imported activity/)
 assert.equal((await postLimit({scope:'INDIVIDUAL'})).status,303)
 assert.match(await budgetPage('INDIVIDUAL'),/\$0\.00 settled · \$10\.00 left/)
 console.log('Budgets: access, scope, validation, upserts, coverage, transfers and pending passed')
+const reviewPath='/live/insights?month=2026-04&scope=JOINT'
+assert.equal((await call(reviewPath,null)).status,401)
+assert.equal((await send([{...t,id:'credit',amount:400,status:'SETTLED',settledAt:asOf}])).isError,false)
+const reviewHtml=await (await call(reviewPath,'test')).text()
+assert.match(reviewHtml,/Partial imports.*Settled outflow · AUD<\/small><strong>\$3\.01.*Pending debits · \$2\.01.*Settled credits · \$4\.00/s)
+assert.match(reviewHtml,/Spending by category.*Uncategorised.*\$0\.51 over.*Top descriptions.*Sample/s)
+assert(!reviewHtml.includes('Transfer from Everyday')&&!reviewHtml.includes('Save limit'))
+assert(!(await (await call(reviewPath,'other')).text()).includes('Settled outflow'))
+assert.match(await (await call(reviewPath.replace('JOINT','INDIVIDUAL'),'test')).text(),/Settled outflow · AUD<\/small><strong>\$0\.00/)
+assert.match(await (await call(reviewPath.replace('04','05'),'test')).text(),/No imported activity/)
+console.log('Monthly review coverage, scope, credits, transfers and limits passed')

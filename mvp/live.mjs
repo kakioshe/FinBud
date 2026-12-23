@@ -21,18 +21,19 @@ const planning={
  '/live/insights':['Monthly review','Monthly comparisons are unavailable. Overview shows all imported dates together.']
 }
 async function live(db,user,path,q){
- const budgets=path=='/live/budgets'
+ const review=path==='/live/insights'
+ const budgets=review || path==='/live/budgets'
  const activity=path==='/live/transactions'
  const savings=path==='/live/savers'
  const future=!budgets&&!savings&&planning[path]
  const s=future?{}:await summary(db,user)
- const title=budgets?'Budgets':future?future[0]:savings?'Savings':activity?'Transactions':'Overview'
+ const title=review?'Monthly review':budgets?'Budgets':future?future[0]:savings?'Savings':activity?'Transactions':'Overview'
  const latest=[s.newestBalance,s.transactionAsOf].filter(Boolean).sort().at(-1)
  const start=s.transactions?local(s.earliest):'',end=s.transactions?local(s.latest):''
  const coverage=!budgets&&!savings&&!activity&&s.transactions?'<p>'+start+(start===end?'':' – '+end)+' · Partial history</p>':''
  const method='<details class=method><summary>About these totals</summary><p>Amounts in AUD. Only imported debits are included. Pending holds are separate. Linked transfers and credits are excluded. Dates use Brisbane time. Older balances are more than two hours behind the latest snapshot.</p></details>'
  let body=''
- if(budgets){body=await budgetView(db,user,q)}else if(future){body='<section class=empty>'+future[1]+'</section>'}else if(savings){
+ if(budgets){body=await budgetView(db,user,q,review)}else if(future){body='<section class=empty>'+future[1]+'</section>'}else if(savings){
  const {results}=await db.prepare(`SELECT a.name,a.balance,a.ownership,m.goalAmount,m.goalDate,m.autoTransferEnabled,m.autoTransferPaused
  FROM accounts a LEFT JOIN saver_metadata m ON a.owner=m.owner AND a.id=m.accountId AND a.ownership=m.ownership
  WHERE a.owner=? AND a.type='SAVER' ORDER BY a.balance DESC,a.name`).bind(user).all()
@@ -127,7 +128,7 @@ async function saveBudget(req,db,user){
  await db.prepare('INSERT INTO budgets(owner,month,scope,category,cents) VALUES(?,?,?,?,?) ON CONFLICT(owner,month,scope,category) DO UPDATE SET cents=excluded.cents').bind(user,month,scope,category,cents).run()
  return new Response(null,{status:303,headers:{...headers,location:'/live/budgets?month='+month+'&scope='+scope}})
 }
-async function budgetView(db,user,q){
+async function budgetView(db,user,q,review){
  const month=validMonth(q.get('month'))?q.get('month'):new Date(Date.now()+36000000).toISOString().slice(0,7)
  const {results:groups}=await db.prepare('SELECT DISTINCT ownership FROM accounts WHERE owner=? ORDER BY ownership').bind(user).all()
  if(!groups.length)return ''
@@ -136,13 +137,32 @@ async function budgetView(db,user,q){
  const {results:rows}=await db.prepare(`SELECT coalesce(nullif(trim(e.category),''),'Uncategorised') COLLATE NOCASE AS label,
  min(e.createdAt) AS first,max(e.createdAt) AS last,
  sum(CASE WHEN e.amount<0 AND e.transferAccountId IS NULL AND e.status='SETTLED' THEN -e.amount ELSE 0 END) AS spent,
- sum(CASE WHEN e.amount<0 AND e.transferAccountId IS NULL AND e.status='HELD' THEN -e.amount ELSE 0 END) AS held
+ sum(CASE WHEN e.amount<0 AND e.transferAccountId IS NULL AND e.status='HELD' THEN -e.amount ELSE 0 END) AS held,
+ sum(CASE WHEN e.amount>0 AND e.transferAccountId IS NULL AND e.status='SETTLED' THEN e.amount ELSE 0 END) AS credits
  FROM entries e JOIN accounts a ON a.owner=e.owner AND a.id=e.accountId
  WHERE e.owner=? AND a.ownership=? AND strftime('%Y-%m',e.createdAt,'+10 hours')=? GROUP BY label ORDER BY spent DESC`).bind(user,scope,month).all()
  const coverage=rows.length?'Partial imports · '+local(rows.map(r=>r.first).sort()[0])+' – '+local(rows.map(r=>r.last).sort().at(-1)):'No imported activity this month'
  const field=(name,value)=>'<input type=hidden name="'+name+'" value="'+esc(value).replaceAll('"','&quot;')+'">'
  const editor=p=>'<details><summary>'+(p?'Edit limit':'+ Add or update a limit')+'</summary><form method=post autocomplete=off action="/live/budgets">'+field('month',month)+field('scope',scope)+(p?field('category',p.category):'<label>Category<input required maxlength=96 name=category list=categories></label>')+'<label>Monthly limit · AUD<input required inputmode=decimal name=amount type=number min=0.01 max=99999999.99 step=0.01 value="'+(p?(p.cents/100).toFixed(2):'')+'"></label><button>Save · '+scopes[scope]+' · '+month+'</button></form></details>'
- let html='<section class=limits><form><input type=month required aria-label="Month" name=month value="'+month+'"><select aria-label="Account group" name=scope>'+groups.map(g=>'<option value="'+g.ownership+'" '+(scope===g.ownership?'selected':'')+'>'+scopes[g.ownership]+'</option>').join('')+'</select><button>View</button></form><small>'+coverage+' · Brisbane</small><datalist id=categories>'+rows.map(r=>'<option>'+esc(r.label)+'</option>').join('')+'</datalist>'+editor(null)
+ let html='<section class=limits><form><input type=month required aria-label="Month" name=month value="'+month+'"><select aria-label="Account group" name=scope>'+groups.map(g=>'<option value="'+g.ownership+'" '+(scope===g.ownership?'selected':'')+'>'+scopes[g.ownership]+'</option>').join('')+'</select><button>View</button></form><small>'+coverage+' · Brisbane</small>'
+ if(review){
+  html+='</section>'
+  if(!rows.length)return html
+  const total=k=>cash(rows.reduce((n,r)=>n+r[k],0))
+  const {results:top}=await db.prepare(`SELECT e.description AS label,sum(-e.amount) AS spent
+   FROM entries e JOIN accounts a ON a.owner=e.owner AND a.id=e.accountId
+   WHERE e.owner=? AND a.ownership=? AND strftime('%Y-%m',e.createdAt,'+10 hours')=?
+   AND e.status='SETTLED' AND e.amount<0 AND e.transferAccountId IS NULL
+   GROUP BY e.description COLLATE NOCASE ORDER BY spent DESC,label LIMIT 5`).bind(user,scope,month).all()
+  const list=(heading,items)=>items.length?'<h2>'+heading+'</h2><section>'+items.map(r=>'<div class="split pot"><span>'+esc(r.label)+'</span><b>'+esc(r.value??cash(r.spent))+'</b></div>').join('')+'</section>':''
+  const variance=plans.map(p=>{
+   const diff=p.cents-(rows.find(r=>r.label.toLowerCase()===p.category.toLowerCase())?.spent||0)
+   return {label:p.category+' · '+cash(p.cents)+' limit',value:diff===0?'At limit':cash(Math.abs(diff))+(diff<0?' over':' left')}
+  })
+  return html+'<article><small>Settled outflow · AUD</small><strong>'+total('spent')+'</strong><div>Pending debits · '+total('held')+'</div><div>Settled credits · '+total('credits')+'</div></article><small>Linked transfers excluded. Credits may include refunds.</small>'+
+   list('Spending by category',rows.filter(r=>r.spent))+list('Monthly limits',variance)+list('Top descriptions',top)
+ }
+ html+='<datalist id=categories>'+rows.map(r=>'<option>'+esc(r.label)+'</option>').join('')+'</datalist>'+editor(null)
  if(!plans.length)html+='<p>No limits for this month.</p>'
  for(const p of plans){
   const {spent=0,held=0}=rows.find(r=>r.label.toLowerCase()===p.category.toLowerCase())||{}
