@@ -278,18 +278,45 @@ async function live(db,user,path,q,nonce){
 
 const validMonth=m=>/^20\d\d-(0[1-9]|1[0-2])$/.test(m)
 const scopes={INDIVIDUAL:'Personal',JOINT:'Shared · 2Up'}
+async function previousTargets(db,user,month,scope){
+ const previous=new Date(month+'-01T00:00:00Z')
+ previous.setUTCMonth(previous.getUTCMonth()-1)
+ const source=previous.toISOString().slice(0,7)
+ const {results}=await db.prepare(`SELECT p.category,p.cents FROM budgets p
+ WHERE p.owner=? AND p.scope=? AND p.month=? AND NOT EXISTS
+ (SELECT 1 FROM budgets t WHERE t.owner=p.owner AND t.scope=p.scope AND t.month=? AND t.category=p.category)
+ ORDER BY p.category`).bind(user,scope,source,month).all()
+ const bytes=new TextEncoder().encode(JSON.stringify([user,scope,month,results.map(r=>[r.category,r.cents])]))
+ const preview=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('')
+ return {source,results,preview}
+}
 async function saveBudget(req,db,user){
  const url=new URL(req.url)
  if(req.headers.get('origin')!==url.origin||req.headers.get('content-type')?.split(';')[0]!=='application/x-www-form-urlencoded')return reply({},403)
  const raw=await req.text()
  const data=new URLSearchParams(raw)
  const [month,scope,category,amount]=['month','scope','category','amount'].map(k=>data.get(k)?.trim()||'')
- if(raw.length>2048||data.size!==4||!validMonth(month)||!Object.hasOwn(scopes,scope)||!valid(str,category)||/[<>"&]/.test(category)||!/^\d{1,8}(?:\.\d{1,2})?$/.test(amount))return reply({error:'Check month, category and AUD amount.'},400)
+ const back=()=>new Response(null,{status:303,headers:{...headers,location:'/live/budgets?month='+month+'&scope='+scope}})
+ if(data.has('preview')){
+  const token=data.get('preview')
+  if(raw.length>512||data.size!==3||!validMonth(month)||!Object.hasOwn(scopes,scope)||!/^[a-f0-9]{64}$/.test(token))return reply({},400)
+  if(!await db.prepare('SELECT 1 FROM accounts WHERE owner=? AND ownership=? LIMIT 1').bind(user,scope).first())return reply({},400)
+  const {source,results,preview}=await previousTargets(db,user,month,scope)
+  if(!results.length)return back()
+  if(token!==preview)return new Response('Targets changed. Return to Budget and review the latest preview.',{status:409,headers})
+  await db.prepare(`INSERT INTO budgets(owner,month,scope,category,cents)
+   SELECT p.owner,?,p.scope,p.category,p.cents FROM budgets p
+   JOIN json_each(?) j ON p.category=json_extract(j.value,'$.category') AND p.cents=json_extract(j.value,'$.cents')
+   WHERE p.owner=? AND p.scope=? AND p.month=?
+   ON CONFLICT(owner,month,scope,category) DO NOTHING`).bind(month,JSON.stringify(results),user,scope,source).run()
+  return back()
+ }
+ if(raw.length>2048||data.size!==4||!validMonth(month)||!Object.hasOwn(scopes,scope)||!valid(str,category)||/[<>"]/.test(category)||!/^\d{1,8}(?:\.\d{1,2})?$/.test(amount))return reply({error:'Check month, category and AUD amount.'},400)
  const [whole,part='']=amount.split('.')
  const cents=Number(whole)*100+Number(part.padEnd(2,'0'))
  if(!cents||!await db.prepare('SELECT 1 FROM accounts WHERE owner=? AND ownership=? LIMIT 1').bind(user,scope).first())return reply({error:'Choose an available account group and a positive amount.'},400)
  await db.prepare('INSERT INTO budgets(owner,month,scope,category,cents) VALUES(?,?,?,?,?) ON CONFLICT(owner,month,scope,category) DO UPDATE SET cents=excluded.cents').bind(user,month,scope,category,cents).run()
- return new Response(null,{status:303,headers:{...headers,location:'/live/budgets?month='+month+'&scope='+scope}})
+ return back()
 }
 async function budgetView(db,user,q,review,overview=false){
  const month=validMonth(q.get('month'))?q.get('month'):new Date(Date.now()+36000000).toISOString().slice(0,7)
@@ -307,7 +334,7 @@ async function budgetView(db,user,q,review,overview=false){
  WHERE e.owner=? AND a.ownership=? AND strftime('%Y-%m',e.createdAt,'+10 hours')=? GROUP BY label ORDER BY spent DESC`).bind(user,scope,month).all()
  const coverage=rows.length?'Partial imports · '+local(rows.map(r=>r.first).sort()[0])+' – '+local(rows.map(r=>r.last).sort().at(-1)):'No imported activity this month'
  const field=(name,value)=>'<input type=hidden name="'+name+'" value="'+esc(value).replaceAll('"','&quot;')+'">'
- const editor=p=>'<details><summary>'+(p?'Edit limit':'+ Add or update a limit')+'</summary><form method=post autocomplete=off action="/live/budgets">'+field('month',month)+field('scope',scope)+(p?field('category',p.category):'<label>Category<input required maxlength=96 name=category list=categories></label>')+'<label>Monthly limit · AUD<input required inputmode=decimal name=amount type=number min=0.01 max=99999999.99 step=0.01 value="'+(p?(p.cents/100).toFixed(2):'')+'"></label><button>Save · '+scopes[scope]+' · '+month+'</button></form></details>'
+ const editor=(p,label=p?.category)=>'<details><summary>'+(p?'Edit target':label?'Set target':'+ Add category')+'</summary><form method=post autocomplete=off action="/live/budgets">'+field('month',month)+field('scope',scope)+(label?field('category',label):'<label>Category<input required maxlength=96 name=category list=categories></label>')+'<label>Monthly target · AUD<input required inputmode=decimal name=amount type=number min=0.01 max=99999999.99 step=0.01 value="'+(p?(p.cents/100).toFixed(2):'')+'"></label><button>Save · '+scopes[scope]+' · '+month+'</button></form></details>'
  let html='<section class=limits><form><input type=month required aria-label="Month" name=month value="'+month+'"><select aria-label="Account group" name=scope>'+groups.map(g=>'<option value="'+g.ownership+'" '+(scope===g.ownership?'selected':'')+'>'+scopes[g.ownership]+'</option>').join('')+'</select><button>View</button></form>'
  if(review){
   html+='<small>'+coverage+' · Brisbane</small></section>'
@@ -346,7 +373,13 @@ async function budgetView(db,user,q,review,overview=false){
  else html+='<small>No limits set</small>'
  html+='</div>'
  if(overview)html+='<a class=budgetLink href="'+target+'">'+(limit?'View budget':'Set a budget')+' →</a>'
- else html+='<datalist id=categories>'+spend.map(r=>'<option>'+esc(r.label)+'</option>').join('')+'</datalist>'+editor(null)
+ else{
+  html+='<datalist id=categories>'+spend.map(r=>'<option>'+esc(r.label)+'</option>').join('')+'</datalist>'+editor(null)
+  const {source,results,preview}=await previousTargets(db,user,month,scope)
+  if(results.length)html+='<details class=copy><summary>Copy last month ('+results.length+')</summary><small>'+source+' → '+month+' · '+scopes[scope]+' · Unset only</small>'+
+   results.map(r=>'<div class="split pot"><span>'+esc(r.category)+'</span><b>'+cash(r.cents)+'</b></div>').join('')+
+   '<form method=post action="/live/budgets">'+field('month',month)+field('scope',scope)+field('preview',preview)+'<button>Apply '+results.length+(results.length===1?' target':' targets')+'</button></form></details>'
+ }
  if(items.length)html+='<h2>'+(overview&&items.length>4?'Top categories':'Categories')+'</h2>'
  else if(rows.length)html+='<small>No imported expenses</small>'
  for(const r of overview?items.slice(0,4):items){
@@ -354,7 +387,7 @@ async function budgetView(db,user,q,review,overview=false){
   html+='<div class=pot><div class=split><b>'+esc(r.label)+'</b><b>'+(rows.length?cash(r.spent):'—')+'</b></div>'
   if(p)html+=(rows.length?bar(r.spent,p.cents)+'<small>'+left(p.cents-r.spent):'<small>Awaiting activity')+(r.held?' · '+cash(r.held)+' pending':'')+' · '+cash(p.cents)+' limit</small>'
   else html+='<small>No limit'+(r.held?' · '+cash(r.held)+' pending':'')+'</small>'
-  if(!overview&&p)html+=editor(p)
+  if(!overview)html+=editor(p,r.label)
   html+='</div>'
  }
  return html+'</section>'

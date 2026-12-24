@@ -314,3 +314,35 @@ await send([{...t,id:'withoutlimit',category:'Transport',status:'SETTLED',settle
 const mixed=await monthHome()
 assert(mixed.includes('$4.50 without limits')&&mixed.includes('$0.51 over')&&mixed.includes('Transport'))
 console.log('Home: scoped categories, partial, pending, unplanned, mixed limits and transfer exclusion passed')
+
+const jan=()=>budgetPage('JOINT','2027-01')
+const tokenOf=h=>h.match(/name="preview" value="([a-f0-9]{64})"/)?.[1]
+const applyTargets=(preview,scope='JOINT',who='test',site=origin)=>worker.fetch(new Request(origin+budgetPath,{method:'POST',headers:{origin:site,...(who?{'oai-authenticated-user-id':who}:{})},body:new URLSearchParams({month:'2027-01',scope,preview})}),{DB})
+assert(!tokenOf(await jan()))
+for(const [category,amount,scope] of [['Existing','42','JOINT'],['Bus & rail','13.09','JOINT'],['Private only','25','INDIVIDUAL']]){
+ assert.equal((await postLimit({month:'2026-12',scope,category,amount})).status,303)
+}
+await postLimit({month:'2027-01',category:'existing',amount:'3.27'})
+const beforeCopy=await jan()
+const token=tokenOf(beforeCopy)
+assert(token&&beforeCopy.includes('Copy last month (1)')&&beforeCopy.includes('Bus &amp; rail')&&!beforeCopy.includes('Private only')&&!beforeCopy.includes('$42.00'))
+assert.equal((await applyTargets(token,'JOINT',null)).status,401)
+assert.equal((await applyTargets(token,'JOINT','other')).status,400)
+assert.equal((await applyTargets(token,'JOINT','test','https://other.invalid')).status,403)
+assert.equal((await applyTargets(token,'INDIVIDUAL')).status,409)
+assert.equal((await applyTargets('bad')).status,400)
+await postLimit({month:'2026-12',category:'Bus & rail',amount:'14.07'})
+assert.equal((await applyTargets(token)).status,409)
+const current=tokenOf(await jan())
+for(let i=0;i<2;i++){
+ const r=await applyTargets(current)
+ assert.equal(r.status,303)
+ assert.equal(r.headers.get('location'),'/live/budgets?month=2027-01&scope=JOINT')
+}
+assert.deepEqual(db.prepare("SELECT cents FROM budgets WHERE owner='test' AND scope='JOINT' AND month='2027-01' ORDER BY cents").all().map(r=>r.cents),[327,1407])
+assert(!tokenOf(await jan()))
+const inlinePage=await budgetPage()
+assert(inlinePage.includes('Set target')&&inlinePage.includes('Edit target')&&inlinePage.includes('name="category" value="Transport"'))
+for(const amount of ['5.53','7.15'])assert.equal((await postLimit({category:'Transport',amount})).status,303)
+assert((await monthHome()).includes('$7.51 of $9.65'))
+console.log('Targets: empty, mixed, inline set/edit, refresh, December to January, isolation, stale, replay, existing targets preserved')
