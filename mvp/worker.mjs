@@ -40,7 +40,10 @@ export default {async fetch(req,env){
  if(!owner)return reply({error:'Unauthorized'},401);
  try{
  if(req.method==='GET'&&['/','/live','/live/transactions',...Object.keys(planning)].includes(path)){
-  try{return new Response(await live(env.DB,owner,path,new URL(req.url).searchParams),{headers:{...headers,'X-PocketNest':'shell24','content-type':'text/html; charset=utf-8'}})}
+  try{
+   const supplied=req.headers.get('X-View-Nonce')
+   const nonce=/^[a-f0-9-]{36}$/.test(supplied)?supplied:crypto.randomUUID()
+   return new Response(await live(env.DB,owner,path,new URL(req.url).searchParams,nonce),{headers:{...headers,'X-PocketNest':'shell25','content-type':'text/html; charset=utf-8'}})}
   catch{return new Response('Private accounts are temporarily unavailable. Please reload shortly.',{status:503,headers})}
  }
  if(path==='/live/forecast'&&req.method==='POST')return await forecastPost(req,env.DB,owner)

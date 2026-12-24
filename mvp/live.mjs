@@ -50,7 +50,8 @@ function planMenu(){
  }).join('')
  return group('Money',['forecast','savers','upcoming','insights'])+group('Household',['groceries','meals'])
 }
-async function live(db,user,path,q){
+async function live(db,user,path,q,nonce){
+ const identity=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(nonce+':owner:'+user))),n=>n.toString(16).padStart(2,'0')).join('')
  const review=path==='/live/insights'
  const budgets=review || path==='/live/budgets'
  const activity=path==='/live/transactions'
@@ -129,7 +130,7 @@ async function live(db,user,path,q){
  [...groups].map(([day,items])=>'<div class=day><h2>'+(day===local(today)?'Today':day===local(today-86400000)?'Yesterday':day)+'</h2><section>'+items.map(formatEntry).join('')+'</section></div>').join('')
 
  }
- return `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#075951"><meta name="apple-mobile-web-app-title" content="PocketNest"><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="icon" href="/nest-192.png"><link rel="apple-touch-icon" href="/nest-180.png"><title>PocketNest · ${title}</title><style>
+ return `<!doctype html><html lang=en data-owner="${identity}"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#075951"><meta name="apple-mobile-web-app-title" content="PocketNest"><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="icon" href="/nest-192.png"><link rel="apple-touch-icon" href="/nest-180.png"><title>PocketNest · ${title}</title><style>
  *{box-sizing:border-box}html{background:#f4f6f7;color:#17252d;font:16px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums;scroll-padding-bottom:110px}
  body{max-width:820px;margin:auto;padding:calc(16px + env(safe-area-inset-top)) max(16px,4%,env(safe-area-inset-right)) 60px max(16px,4%,env(safe-area-inset-left))}
  header,header b,.row,.tools,.destination,nav a,.quick a{display:flex;align-items:center;gap:10px}
@@ -174,20 +175,87 @@ async function live(db,user,path,q){
  }
  }
  bindFilters()
- if(window.navigation)navigation.addEventListener('navigate',event=>{
+ if(window.navigation){
+ const tabs=new Set(Array.from(document.querySelectorAll('nav a'),a=>a.href))
+ const views=new Map(),requests=new Map()
+ const identity=document.documentElement.dataset.owner
+ let epoch=0,locked=false
+ function clearViews(){
+ epoch++
+ for(const entry of views.values())clearTimeout(entry.timer)
+ views.clear()
+ for(const job of requests.values())job.controller.abort()
+ requests.clear()
+ }
+ function invalidate(){
+ clearViews()
+ document.body.replaceChildren()
+ location.reload()
+ }
+ function save(key,doc){
+ if(!tabs.has(key))return
+ clearTimeout(views.get(key)?.timer)
+ const timer=setTimeout(()=>views.delete(key),30000)
+ views.set(key,{doc,at:Date.now(),timer})
+ }
+ function load(key){
+ if(requests.has(key))return requests.get(key).promise
+ const controller=new AbortController(),signal=controller.signal
+ const promise=(async()=>{
+ try{
+ const r=await fetch(key,{cache:'no-store',credentials:'same-origin',redirect:'manual',signal,headers:{'X-View-Nonce':'${nonce}'}})
+ if(signal.aborted)throw Error()
+ if(r.status===401||r.status===403||r.type==='opaqueredirect'||(r.ok&&r.headers.get('X-PocketNest')!=='shell25')){
+ invalidate();throw Error()
+ }
+ if(!r.ok)throw Error()
+ const doc=new DOMParser().parseFromString(await r.text(),'text/html')
+ if(signal.aborted)throw Error()
+ if(doc.documentElement.dataset.owner!==identity||!doc.querySelector('main h1')){
+ invalidate();throw Error()
+ }
+ save(key,doc)
+ return doc
+ }finally{if(!signal.aborted)requests.delete(key)}
+ })()
+ requests.set(key,{promise,controller})
+ return promise
+ }
+ function warm(){
+ if(!document.hidden&&!locked)for(const key of tabs)if(!views.has(key))load(key).catch(()=>{})
+ }
+ if(tabs.has(location.href))save(location.href,document.cloneNode(true))
+ warm()
+ addEventListener('pagehide',clearViews)
+ addEventListener('submit',clearViews,true)
+ addEventListener('change',e=>{if(e.target.matches('select,input[type=month]'))clearViews()},true)
+ document.addEventListener('visibilitychange',async()=>{
+ clearViews()
+ if(document.hidden){locked=true;document.body.hidden=true;return}
+ if(document.querySelector('main[aria-busy]')){invalidate();return}
+ const id=epoch
+ try{
+ await load(location.href)
+ if(id===epoch){locked=false;document.body.hidden=false;warm()}
+ }catch{if(id===epoch)invalidate()}
+ })
+ navigation.addEventListener('navigate',event=>{
  const url=new URL(event.destination.url)
  if(!event.canIntercept||event.hashChange||event.formData||event.downloadRequest!=null||url.origin!==location.origin)return
  if(event.navigationType!=='traverse'&&(event.navigationType!=='push'||!event.sourceElement?.closest('nav a, a.destination')))return
  if(event.navigationType==='traverse'&&!event.destination.sameDocument)return
  const main=document.querySelector('main')
- const signal=event.signal
+ const signal=event.signal,id=epoch
+ for(const [k,j] of requests)if(!tabs.has(k)&&k!==url.href){j.controller.abort();requests.delete(k)}
  event.intercept({handler:async()=>{
  main.setAttribute('aria-busy','true')
  try{
- const response=await fetch(url,{cache:'no-store',credentials:'same-origin',redirect:'error',signal})
- if(!response.ok||response.headers.get('X-PocketNest')!=='shell24')throw Error()
- const doc=new DOMParser().parseFromString(await response.text(),'text/html')
- if(signal.aborted)return
+ const key=url.href,entry=views.get(key)
+ const hit=entry&&Date.now()-entry.at<30000
+ const fresh=load(key)
+ if(hit)fresh.catch(()=>{})
+ const doc=(hit?entry.doc:await fresh).cloneNode(true)
+ if(signal.aborted||locked||epoch!==id)return
  const next=doc.querySelector('main')
  if(!next?.querySelector('h1'))throw Error()
  document.title=doc.title
@@ -196,13 +264,13 @@ async function live(db,user,path,q){
  main.replaceChildren(...next.children)
  main.removeAttribute('aria-busy')
  bindFilters()
+ warm()
  }catch{
- if(signal.aborted)return
- document.body.replaceChildren()
- location.reload()
+ if(!signal.aborted&&id===epoch)invalidate()
  }
  }})
  })
+ }
  addEventListener('pagehide',()=>document.body.replaceChildren())
  addEventListener('pageshow',e=>{if(e.persisted)location.reload()})
  </script></html>`

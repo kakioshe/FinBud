@@ -44,7 +44,13 @@ assert(!(await (await call('/live/transactions','other')).text()).includes('Samp
 const report=JSON.parse((await (await call('/mcp','test',{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'live_import_summary',arguments:{}}})).json()).result.content[0].text)
 assert(report.statusCountsMatch&&report.held===2&&report.settled===1&&report.linkedTransferRows===1&&!JSON.stringify(report).includes('test1'))
 console.log('Isolated summary, routing, escaping, transfer and ownership checks passed')
-assert.equal(home,await (await call('/live','test')).text())
+const view=(path,who)=>worker.fetch(new Request('https://example.invalid'+path,{headers:{'oai-authenticated-user-id':who,'X-View-Nonce':'00000000-0000-0000-0000-000000000000'}}),{DB}).then(r=>r.text())
+const rootView=await view('/','test')
+assert.equal(rootView,await view('/live','test'))
+const stampOf=h=>h.match(/data-owner="([0-9a-f]{64})"/)[1]
+assert.notEqual(stampOf(rootView),stampOf(await view('/','other')))
+assert.notEqual(stampOf(rootView),stampOf(home))
+assert(!/localStorage|sessionStorage|indexedDB|caches.open/.test(home))
 for(const path of ['/live/upcoming']){
  assert.equal((await call(path,null)).status,401)
  const page=await (await call(path,'test')).text()
