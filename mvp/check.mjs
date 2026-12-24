@@ -274,7 +274,7 @@ for(const path of [...links,'/live',...secondary]){
  assert(nav.includes('href="'+active+'" aria-current="page"')&&!nav.includes('More'))
  if(secondary.includes(path))assert(hub.includes('href="'+path+'"'))
 }
-assert(home.includes('aria-label="Shortcuts"')&&home.includes('safe-area-inset-bottom'))
+assert(!home.includes('aria-label="Shortcuts"')&&home.includes('safe-area-inset-bottom'))
 console.log('Shell: root, aliases, 4 tabs, all 6 secondary destinations and denial passed')
 
 const timeline=async()=> (await (await call('/live/transactions','timeline')).text())

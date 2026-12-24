@@ -41,8 +41,7 @@ const destinations=[
 function shellLinks(path){
  const active=path==='/live'?'/':path==='/live/insights'?'/live/transactions':primary.some(([u])=>u===path)?path:'/live/plan'
  const tabs=primary.map(([url,label,d])=>'<a href="'+url+'"'+(active===url?' aria-current="page"':'')+'>'+glyph(d)+label+'</a>').join('')
- const shortcuts=active==='/'?'<div class=quick role=group aria-label="Shortcuts">'+destinations.slice(0,4).map(([url,label,d])=>'<a href="/live/'+url+'">'+glyph(d)+(url==='insights'?'Review':label)+'</a>').join('')+'</div>':''
- return '<nav aria-label="Main">'+tabs+'</nav>'+shortcuts
+ return '<nav aria-label="Main">'+tabs+'</nav>'
 }
 function planMenu(){
  const group=(name,keys)=>'<h2>'+name+'</h2>'+keys.map(key=>{
@@ -66,7 +65,7 @@ async function live(db,user,path,q){
  const latest=[s.newestBalance,s.transactionAsOf].filter(Boolean).sort().at(-1)
  const start=s.transactions?local(s.earliest):'',end=s.transactions?local(s.latest):''
  const coverage=!budgets&&!savings&&!activity&&s.transactions?'<p>'+start+(start===end?'':' – '+end)+' · Partial history</p>':''
- const method='<details class=method><summary>About these totals</summary><p>Amounts in AUD. Only imported debits are included. Pending holds are separate. Linked transfers and credits are excluded. Dates use Brisbane time. Older balances are more than two hours behind the latest snapshot.</p></details>'
+ const method='<details class=method><summary aria-label="About these totals">ⓘ</summary><p>Amounts in AUD. Only imported debits are included. Pending holds are separate. Linked transfers and credits are excluded. Dates use Brisbane time. Older balances are more than two hours behind the latest snapshot.</p></details>'
  let body=''
  if(path==='/live/plan'){body=planMenu()}else if(path==='/live/forecast'){body=await forecastPage(db,user,q)}else if(path==='/live/meals'){body=await mealPage(db,user,q)}else if(path==='/live/groceries'){body=await groceryView(db,user,q)}else if(budgets){body=await budgetView(db,user,q,review)}else if(path==='/live/upcoming'){body=await upcomingView(db,user,q)}else if(future){body='<section class=empty>'+future[1]+'</section>'}else if(savings){
  const {results}=await db.prepare(`SELECT a.name,a.balance,a.ownership,m.goalAmount,m.goalDate,m.autoTransferEnabled,m.autoTransferPaused
@@ -87,7 +86,7 @@ async function live(db,user,path,q){
  }else if(!activity){
  const {results}=await db.prepare('SELECT ownership,type,name,balance,asOf FROM accounts WHERE owner=? ORDER BY ownership,type,name').bind(user).all()
  const totals=await db.prepare(`SELECT coalesce(sum(CASE WHEN status='SETTLED' THEN -amount ELSE 0 END),0) AS spent,coalesce(sum(CASE WHEN status='HELD' THEN -amount ELSE 0 END),0) AS held FROM entries WHERE owner=? AND amount<0 AND transferAccountId IS NULL`).bind(user).first()
- body=s.transactions?'<article><small>Settled debits</small><strong>'+cash(totals.spent)+'</strong><div>Pending debits · '+cash(totals.held)+'</div></article>'+method:'<section class=empty>Spending will appear once transactions are imported.</section>'
+ body=s.transactions?'<article class=total><small>Settled debits</small><strong>'+cash(totals.spent)+'</strong><div>Pending debits · '+cash(totals.held)+'</div>'+method+'</article>':'<section class=empty>Spending will appear once transactions are imported.</section>'
  for(const key of ['INDIVIDUAL','JOINT']){
  const group=results.filter(a=>a.ownership===key)
  if(group.length)body+='<h2>'+(key==='JOINT'?'Shared · 2Up':'Personal')+'</h2><section>'+group.map(a=>'<div class=row><div><b>'+esc(a.name)+'</b><small>'+({SAVER:'Savings',TRANSACTIONAL:'Spending',HOME_LOAN:'Home loan'}[a.type]||'Account')+ (Date.parse(latest)-Date.parse(a.asOf)>7200000?' · Older balance':'')+'</small></div><b>'+cash(a.balance)+'</b></div>').join('')+'</section>'
@@ -150,12 +149,14 @@ async function live(db,user,path,q){
  .split{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;overflow-wrap:anywhere;font-size:16px}.pot{padding:14px 0}.pot+.pot{border-top:1px solid #d8e0e3}.pot progress{width:100%;height:10px;accent-color:#08756a}article strong{overflow-wrap:anywhere}
  .history summary{display:flex;align-items:center;justify-content:space-between;gap:5px;font-size:13px}.history summary::-webkit-details-marker{display:none}.history summary span:first-child{background:#e3efed;border-radius:8px;padding:4px 7px}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
  .day .row{align-items:flex-start;gap:8px}.categoryIcon{color:#086b62;padding-top:2px}.categoryIcon svg{width:19px;height:19px}.merchant{min-width:0;flex:1}.day .category{color:#28665f;font-weight:550}.day .right{font-variant-numeric:tabular-nums}.day h2{font-size:15px;color:#365f59;margin:12px 0 0;border-bottom:1px solid #cdd9db;padding-bottom:5px}.day .row{padding:11px 0;font-size:15px}.day section{padding:0}.day small{font-size:13px;margin-top:2px}.day .hold{background:#e4ebef;color:#405061;padding:2px 7px;border-radius:7px;width:fit-content;margin-left:auto}.day .right{flex-shrink:0}.day .purple{color:#5261a2}#count:empty{display:none}.tools+.method summary{padding:11px 0}h1{margin-bottom:12px}
+ main[aria-busy]{opacity:.6;pointer-events:none}.total{position:relative}.total summary{position:absolute;top:0;right:0;display:grid;place-items:center;width:44px!important;font-size:21px;padding:0}.total summary::-webkit-details-marker{display:none}.total p{font-size:14px;line-height:1.45}
  </style><header><b><img src="/nest-192.png" alt="" width=38 height=38>PocketNest</b><small>${latest?'Synced '+stamp(latest)+' AEST':'Private'}</small></header>
  ${shellLinks(path)}
  <main>
  <h1>${title}</h1>${future?body:!s.accounts?'<section class=empty>No imports yet. Your accounts will appear after the first successful sync.</section>':
  coverage+(activity&&!s.transactions?'<section class=empty>Waiting for transaction history. Account balances are available on Overview.</section>':body)}
  </main><script>
+ function bindFilters(){
  const input=document.querySelector('input[type=search]')
  if(input){
  const [scope,kind]=document.querySelectorAll('select'),rows=[...document.querySelectorAll('.row')]
@@ -171,6 +172,37 @@ async function live(db,user,path,q){
  }
  input.oninput=scope.onchange=kind.onchange=filter;filter()
  }
+ }
+ bindFilters()
+ if(window.navigation)navigation.addEventListener('navigate',event=>{
+ const url=new URL(event.destination.url)
+ if(!event.canIntercept||event.hashChange||event.formData||event.downloadRequest!=null||url.origin!==location.origin)return
+ if(event.navigationType!=='traverse'&&(event.navigationType!=='push'||!event.sourceElement?.closest('nav a, a.destination')))return
+ if(event.navigationType==='traverse'&&!event.destination.sameDocument)return
+ const main=document.querySelector('main')
+ const signal=event.signal
+ event.intercept({handler:async()=>{
+ main.setAttribute('aria-busy','true')
+ try{
+ const response=await fetch(url,{cache:'no-store',credentials:'same-origin',redirect:'error',signal})
+ if(!response.ok||response.headers.get('X-PocketNest')!=='shell24')throw Error()
+ const doc=new DOMParser().parseFromString(await response.text(),'text/html')
+ if(signal.aborted)return
+ const next=doc.querySelector('main')
+ if(!next?.querySelector('h1'))throw Error()
+ document.title=doc.title
+ document.querySelector('header small').textContent=doc.querySelector('header small').textContent
+ document.querySelector('nav').replaceChildren(...doc.querySelector('nav').children)
+ main.replaceChildren(...next.children)
+ main.removeAttribute('aria-busy')
+ bindFilters()
+ }catch{
+ if(signal.aborted)return
+ document.body.replaceChildren()
+ location.reload()
+ }
+ }})
+ })
  addEventListener('pagehide',()=>document.body.replaceChildren())
  addEventListener('pageshow',e=>{if(e.persisted)location.reload()})
  </script></html>`
