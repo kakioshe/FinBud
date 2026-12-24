@@ -64,9 +64,6 @@ async function live(db,user,path,q,nonce){
  min(createdAt) AS earliest,max(createdAt) AS latest FROM entries WHERE owner=?) e`).bind(user,user).first()
  const title=review?'Monthly review':budgets?'Budgets':future?future[0]:savings?'Savings':activity?'Spending':'Overview'
  const latest=[s.newestBalance,s.transactionAsOf].filter(Boolean).sort().at(-1)
- const start=s.transactions?local(s.earliest):'',end=s.transactions?local(s.latest):''
- const coverage=!budgets&&!savings&&!activity&&s.transactions?'<p>'+start+(start===end?'':' – '+end)+' · Partial history</p>':''
- const method='<details class=method><summary aria-label="About these totals">ⓘ</summary><p>Amounts in AUD. Only imported debits are included. Pending holds are separate. Linked transfers and credits are excluded. Dates use Brisbane time. Older balances are more than two hours behind the latest snapshot.</p></details>'
  let body=''
  if(path==='/live/plan'){body=planMenu()}else if(path==='/live/forecast'){body=await forecastPage(db,user,q)}else if(path==='/live/meals'){body=await mealPage(db,user,q)}else if(path==='/live/groceries'){body=await groceryView(db,user,q)}else if(budgets){body=await budgetView(db,user,q,review)}else if(path==='/live/upcoming'){body=await upcomingView(db,user,q)}else if(future){body='<section class=empty>'+future[1]+'</section>'}else if(savings){
  const {results}=await db.prepare(`SELECT a.name,a.balance,a.ownership,m.goalAmount,m.goalDate,m.autoTransferEnabled,m.autoTransferPaused
@@ -84,14 +81,15 @@ async function live(db,user,path,q,nonce){
    return '<div class=pot><div class=split><b>'+esc(a.name)+'</b><b>'+cash(a.balance)+'</b></div>'+bar+(auto?'<small>'+auto+'</small>':'')+'</div>'
   }).join('')+'</section>'
  }
- }else if(!activity){
- const {results}=await db.prepare('SELECT ownership,type,name,balance,asOf FROM accounts WHERE owner=? ORDER BY ownership,type,name').bind(user).all()
- const totals=await db.prepare(`SELECT coalesce(sum(CASE WHEN status='SETTLED' THEN -amount ELSE 0 END),0) AS spent,coalesce(sum(CASE WHEN status='HELD' THEN -amount ELSE 0 END),0) AS held FROM entries WHERE owner=? AND amount<0 AND transferAccountId IS NULL`).bind(user).first()
- body=s.transactions?'<article class=total><small>Settled debits</small><strong>'+cash(totals.spent)+'</strong><div>Pending debits · '+cash(totals.held)+'</div>'+method+'</article>':'<section class=empty>Spending will appear once transactions are imported.</section>'
+ const {results:accounts}=await db.prepare("SELECT ownership,type,name,balance,asOf FROM accounts WHERE owner=? AND type!='SAVER' ORDER BY ownership,type,name").bind(user).all()
+ if(accounts.length)body+='<details><summary>Other account balances</summary>'
  for(const key of ['INDIVIDUAL','JOINT']){
- const group=results.filter(a=>a.ownership===key)
+ const group=accounts.filter(a=>a.ownership===key)
  if(group.length)body+='<h2>'+(key==='JOINT'?'Shared · 2Up':'Personal')+'</h2><section>'+group.map(a=>'<div class=row><div><b>'+esc(a.name)+'</b><small>'+({SAVER:'Savings',TRANSACTIONAL:'Spending',HOME_LOAN:'Home loan'}[a.type]||'Account')+ (Date.parse(latest)-Date.parse(a.asOf)>7200000?' · Older balance':'')+'</small></div><b>'+cash(a.balance)+'</b></div>').join('')+'</section>'
  }
+ if(accounts.length)body+='</details>'
+ }else if(!activity){
+ body=await budgetView(db,user,q,false,true)
  }else{
  const {results}=await db.prepare(`SELECT e.description,e.amount,e.category,e.status,e.createdAt,e.transferAccountId IS NOT NULL AS linked,a.name AS source,a.ownership,b.name AS other FROM entries e JOIN accounts a ON a.owner=e.owner AND a.id=e.accountId LEFT JOIN accounts b ON b.owner=e.owner AND b.id=e.transferAccountId WHERE e.owner=? ORDER BY e.createdAt DESC,e.id LIMIT 200`).bind(user).all()
  const today=Date.now(),groups=new Map()
@@ -150,12 +148,14 @@ async function live(db,user,path,q,nonce){
  .split{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;overflow-wrap:anywhere;font-size:16px}.pot{padding:14px 0}.pot+.pot{border-top:1px solid #d8e0e3}.pot progress{width:100%;height:10px;accent-color:#08756a}article strong{overflow-wrap:anywhere}
  .history summary{display:flex;align-items:center;justify-content:space-between;gap:5px;font-size:13px}.history summary::-webkit-details-marker{display:none}.history summary span:first-child{background:#e3efed;border-radius:8px;padding:4px 7px}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
  .day .row{align-items:flex-start;gap:8px}.categoryIcon{color:#086b62;padding-top:2px}.categoryIcon svg{width:19px;height:19px}.merchant{min-width:0;flex:1}.day .category{color:#28665f;font-weight:550}.day .right{font-variant-numeric:tabular-nums}.day h2{font-size:15px;color:#365f59;margin:12px 0 0;border-bottom:1px solid #cdd9db;padding-bottom:5px}.day .row{padding:11px 0;font-size:15px}.day section{padding:0}.day small{font-size:13px;margin-top:2px}.day .hold{background:#e4ebef;color:#405061;padding:2px 7px;border-radius:7px;width:fit-content;margin-left:auto}.day .right{flex-shrink:0}.day .purple{color:#5261a2}#count:empty{display:none}.tools+.method summary{padding:11px 0}h1{margin-bottom:12px}
+ .monthTotal{position:relative;padding:12px 0;overflow-wrap:anywhere;border-bottom:1px solid #ced8dc}.monthTotal summary{position:absolute;right:0;top:0;width:44px;display:grid;place-items:center;font-size:21px;padding:0}.monthTotal summary::-webkit-details-marker{display:none}.monthTotal p{padding-right:40px}.monthTotal small span{color:#07675d;font-weight:600}.monthTotal .split{margin-top:12px}.monthTotal progress,.limits .pot progress{height:8px;width:100%;accent-color:#007568}.budgetLink{display:inline-block;padding:12px 0}.limits:has(.monthTotal)>form{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) 50px}.limits:has(.monthTotal)>form :is(input,select){padding:6px;font-size:14px}.limits:has(.monthTotal)>form button{font-size:14px;padding:2px}
+ @media(max-width:400px){.limits:has(.monthTotal)>form{grid-template-columns:1fr 72px}.limits:has(.monthTotal)>form input{grid-column:1/-1}.limits:has(.monthTotal){padding-top:0}}
  main[aria-busy]{opacity:.6;pointer-events:none}.total{position:relative}.total summary{position:absolute;top:0;right:0;display:grid;place-items:center;width:44px!important;font-size:21px;padding:0}.total summary::-webkit-details-marker{display:none}.total p{font-size:14px;line-height:1.45}
  </style><header><b><img src="/nest-192.png" alt="" width=38 height=38>PocketNest</b><small>${latest?'Synced '+stamp(latest)+' AEST':'Private'}</small></header>
  ${shellLinks(path)}
  <main>
  <h1>${title}</h1>${future?body:!s.accounts?'<section class=empty>No imports yet. Your accounts will appear after the first successful sync.</section>':
- coverage+(activity&&!s.transactions?'<section class=empty>Waiting for transaction history. Account balances are available on Overview.</section>':body)}
+ (activity&&!s.transactions?'<section class=empty>Waiting for transaction history. Account balances are available in Savings.</section>':body)}
  </main><script>
  function bindFilters(){
  const input=document.querySelector('input[type=search]')
@@ -291,7 +291,7 @@ async function saveBudget(req,db,user){
  await db.prepare('INSERT INTO budgets(owner,month,scope,category,cents) VALUES(?,?,?,?,?) ON CONFLICT(owner,month,scope,category) DO UPDATE SET cents=excluded.cents').bind(user,month,scope,category,cents).run()
  return new Response(null,{status:303,headers:{...headers,location:'/live/budgets?month='+month+'&scope='+scope}})
 }
-async function budgetView(db,user,q,review){
+async function budgetView(db,user,q,review,overview=false){
  const month=validMonth(q.get('month'))?q.get('month'):new Date(Date.now()+36000000).toISOString().slice(0,7)
  const {results:groups}=await db.prepare('SELECT DISTINCT ownership FROM accounts WHERE owner=? ORDER BY ownership').bind(user).all()
  if(!groups.length)return ''
@@ -308,9 +308,9 @@ async function budgetView(db,user,q,review){
  const coverage=rows.length?'Partial imports · '+local(rows.map(r=>r.first).sort()[0])+' – '+local(rows.map(r=>r.last).sort().at(-1)):'No imported activity this month'
  const field=(name,value)=>'<input type=hidden name="'+name+'" value="'+esc(value).replaceAll('"','&quot;')+'">'
  const editor=p=>'<details><summary>'+(p?'Edit limit':'+ Add or update a limit')+'</summary><form method=post autocomplete=off action="/live/budgets">'+field('month',month)+field('scope',scope)+(p?field('category',p.category):'<label>Category<input required maxlength=96 name=category list=categories></label>')+'<label>Monthly limit · AUD<input required inputmode=decimal name=amount type=number min=0.01 max=99999999.99 step=0.01 value="'+(p?(p.cents/100).toFixed(2):'')+'"></label><button>Save · '+scopes[scope]+' · '+month+'</button></form></details>'
- let html='<section class=limits><form><input type=month required aria-label="Month" name=month value="'+month+'"><select aria-label="Account group" name=scope>'+groups.map(g=>'<option value="'+g.ownership+'" '+(scope===g.ownership?'selected':'')+'>'+scopes[g.ownership]+'</option>').join('')+'</select><button>View</button></form><small>'+coverage+' · Brisbane</small>'
+ let html='<section class=limits><form><input type=month required aria-label="Month" name=month value="'+month+'"><select aria-label="Account group" name=scope>'+groups.map(g=>'<option value="'+g.ownership+'" '+(scope===g.ownership?'selected':'')+'>'+scopes[g.ownership]+'</option>').join('')+'</select><button>View</button></form>'
  if(review){
-  html+='</section>'
+  html+='<small>'+coverage+' · Brisbane</small></section>'
   if(!rows.length)return html
   const total=k=>cash(rows.reduce((n,r)=>n+r[k],0))
   const {results:top}=await db.prepare(`SELECT e.description AS label,sum(-e.amount) AS spent
@@ -326,13 +326,38 @@ async function budgetView(db,user,q,review){
   return html+'<article><small>Settled outflow · AUD</small><strong>'+total('spent')+'</strong><div>Pending debits · '+total('held')+'</div><div>Settled credits · '+total('credits')+'</div></article><small>Linked transfers excluded. Credits may include refunds.</small>'+
    await reviewIdeas(db,user,scope,month,rows,variance)+list('Spending by category',rows.filter(r=>r.spent))+list('Monthly limits',variance)+list('Top descriptions',top)
  }
- html+='<datalist id=categories>'+rows.map(r=>'<option>'+esc(r.label)+'</option>').join('')+'</datalist>'+editor(null)
- if(!plans.length)html+='<p>No limits for this month.</p>'
- for(const p of plans){
-  const {spent=0,held=0}=rows.find(r=>r.label.toLowerCase()===p.category.toLowerCase())||{}
-  html+='<div class=pot><div class=split><b>'+esc(p.category)+'</b><b>'+cash(p.cents)+'</b></div>'+(rows.length?'<progress aria-label="Limit used" max="'+p.cents+'" value="'+Math.min(p.cents,spent)+'"></progress><small>'+cash(spent)+' settled · '+cash(Math.abs(p.cents-spent))+(spent>p.cents?' over':' left')+(held?' · '+cash(held)+' pending':'')+'</small>':'<small>Awaiting activity</small>')+editor(p)+'</div>'
+ const spend=rows.filter(r=>r.spent||r.held)
+ const match=(a,b)=>a.toLowerCase()===b.toLowerCase()
+ const items=spend.map(r=>({...r,plan:plans.find(p=>match(p.category,r.label))}))
+ for(const plan of plans)if(!items.some(r=>r.plan===plan))items.push({label:plan.category,spent:0,held:0,plan})
+ const total=items.reduce((n,r)=>n+r.spent,0)
+ const held=items.reduce((n,r)=>n+r.held,0)
+ const limit=plans.reduce((n,p)=>n+p.cents,0)
+ const used=items.reduce((n,r)=>n+(r.plan?r.spent:0),0)
+ const left=n=>n===0?'At limit':cash(Math.abs(n))+(n<0?' over':' left')
+ const bar=(n,max)=>'<progress aria-label="Limit used" max="'+max+'" value="'+Math.min(n,max)+'"></progress>'
+ const target='/live/budgets?month='+month+'&amp;scope='+scope
+
+ html+='<div class=monthTotal><details><summary aria-label="About monthly spending">ⓘ</summary><p>'+coverage+' · Brisbane. Settled AUD debits only. Transfers, credits and pending charges are excluded. Remaining amounts cover categories with limits.</p></details>'
+ html+=rows.length?'<small>Spent · <span>Partial imports</span></small><strong>'+cash(total)+'</strong>':'<b>No imported activity this month</b>'
+ if(held)html+='<small>'+cash(held)+' pending</small>'
+ if(limit&&rows.length)html+='<div class=split><b>'+left(limit-used)+'</b><span>'+cash(used)+' of '+cash(limit)+'</span></div>'+bar(used,limit)+(total>used?'<small>'+cash(total-used)+' without limits</small>':'')
+ else if(limit)html+='<small>'+cash(limit)+' planned</small>'
+ else html+='<small>No limits set</small>'
+ html+='</div>'
+ if(overview)html+='<a class=budgetLink href="'+target+'">'+(limit?'View budget':'Set a budget')+' →</a>'
+ else html+='<datalist id=categories>'+spend.map(r=>'<option>'+esc(r.label)+'</option>').join('')+'</datalist>'+editor(null)
+ if(items.length)html+='<h2>'+(overview&&items.length>4?'Top categories':'Categories')+'</h2>'
+ else if(rows.length)html+='<small>No imported expenses</small>'
+ for(const r of overview?items.slice(0,4):items){
+  const p=r.plan
+  html+='<div class=pot><div class=split><b>'+esc(r.label)+'</b><b>'+(rows.length?cash(r.spent):'—')+'</b></div>'
+  if(p)html+=(rows.length?bar(r.spent,p.cents)+'<small>'+left(p.cents-r.spent):'<small>Awaiting activity')+(r.held?' · '+cash(r.held)+' pending':'')+' · '+cash(p.cents)+' limit</small>'
+  else html+='<small>No limit'+(r.held?' · '+cash(r.held)+' pending':'')+'</small>'
+  if(!overview&&p)html+=editor(p)
+  html+='</div>'
  }
- return html+'</section><small>Imported debits only. Pending amounts and linked transfers don’t reduce the limit.</small>'
+ return html+'</section>'
 }
 
 async function upcomingView(db,user,q){
