@@ -276,3 +276,25 @@ for(const path of [...links,'/live',...secondary]){
 }
 assert(home.includes('aria-label="Shortcuts"')&&home.includes('safe-area-inset-bottom'))
 console.log('Shell: root, aliases, 4 tabs, all 6 secondary destinations and denial passed')
+
+const timeline=async()=> (await (await call('/live/transactions','timeline')).text())
+const loadTimeline=async(accounts,transactions)=>{
+ const result=await (await call('/mcp','timeline',{jsonrpc:'2.0',id:11,method:'tools/call',params:{name:'import_up_snapshot',arguments:{accounts,transactions}}})).json()
+ assert.equal(result.result.isError,false)
+}
+const spendingAccount={...account,ownership:'INDIVIDUAL',name:'Spending'}
+await loadTimeline([spendingAccount,{...spendingAccount,id:'vault',name:'Reserve',type:'SAVER'}],[
+ {...t,description:'Test Market',category:'groceries'},
+ {...charge('pay','06-02'),description:'Sample employer',category:'salary',amount:10000},
+ {...charge('other','06-01'),description:'Sample credit',category:null,amount:200},
+ {...charge('move','06-03'),transferAccountId:'vault',category:null,description:'Test move'}
+])
+const personalOnly=await timeline()
+assert(!personalOnly.includes('2Up')&&personalOnly.includes('Personal · Spending'))
+for(const text of ['Income','Uncategorised','Credit','Internal transfer','Transfer to Reserve','Pending','Groceries','About coverage and transfers','class=categoryIcon'])assert(personalOnly.includes(text))
+await loadTimeline([{...account,id:'pair',name:'Spending'}],[{...charge('joint','06-04'),accountId:'pair',description:'Sample Cafe',category:'restaurants-and-cafes'}])
+const bothOwners=await timeline()
+assert.match(bothOwners,/Joint · 2Up · Spending/)
+assert(bothOwners.includes('Personal · Spending')&&bothOwners.includes('value="JOINT"'))
+assert(!(await (await call('/live/transactions','other')).text()).includes('Sample Cafe'))
+console.log('Spending: distinct ownership, no-joint, account names, credit, payroll, pending and internal transfer passed')
