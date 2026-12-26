@@ -57,7 +57,10 @@ export default {async fetch(req,env){
  if(jsonrpc!=='2.0'||!(Number.isSafeInteger(rid)||typeof rid==='string'&&rid.length<80))return reply({},400);
  const result=result=>reply({jsonrpc,id:rid,result});
  if(method==='server/discover')return result({supportedVersions:['2026-07-28'],capabilities:{tools:{}}});
- if(method==='tools/list')return result({tools:[{name:'import_up_snapshot',description:'Persist an explicitly approved, sanitized Up snapshot. Use signed integer cents, source IDs and ISO timestamps. No card details, notes or secrets.',inputSchema},{name:'import_up_savers',description:'Save approved Saver metadata only. Provide explicit linked account ID or null. For standard Savers only use positive AUD cents, YYYY-MM-DD and automation flags when known. Unknown fields must be null. ISO asOf. Up to 20.',inputSchema:saverSchema},upcomingTool,{name:'live_import_summary',description:'Read only import coverage, counts and link integrity. No amounts or identifiers.',annotations:{readOnlyHint:true},inputSchema:object({})},...targetTools]});
+ if(method==='tools/list')return result({tools:[{name:'import_up_snapshot',description:'Persist an explicitly approved, sanitized Up snapshot. Use signed integer cents, source IDs and ISO timestamps. No card details, notes or secrets.',inputSchema},{name:'import_up_savers',description:'Save approved Saver metadata only. Provide explicit linked account ID or null. For standard Savers only use positive AUD cents, YYYY-MM-DD and automation flags when known. Unknown fields must be null. ISO asOf. Up to 20.',inputSchema:saverSchema},upcomingTool,{name:'live_import_summary',description:'Read only import coverage, counts and link integrity. No amounts or identifiers.',annotations:{readOnlyHint:true},inputSchema:object({})},...targetTools,recipeTool,prepareRecipeTool,applyRecipeTool]});
+ if(method==='tools/call'&&params?.name===prepareRecipeTool.name)return result(await previewRecipe(env.DB,owner,params.arguments,true))
+ if(method==='tools/call'&&params?.name===applyRecipeTool.name)return result(await applyRecipe(env.DB,owner,params.arguments))
+ if(method==='tools/call'&&params?.name===recipeTool.name)return result(await previewRecipe(env.DB,owner,params.arguments))
  if(method==='tools/call'&&targetTools.some(t=>t.name===params?.name))return result(await targetIntent(env.DB,owner,params))
  if(method==='tools/call'&&params?.name==='live_import_summary')return result({content:[{type:'text',text:JSON.stringify(await summary(env.DB,owner))}]});
  if(method==='tools/call'&&params?.name==='import_upcoming')return result(await storeUpcoming(env.DB,owner,params.arguments))
@@ -162,9 +165,13 @@ async function mealPlan(db,user,scope){
  for(const i of [...stock,...cart.filter(i=>!i.generated||i.done)]){
   units.get(normal(i.name))?.add(normal(i.unit))
   const need=needs.get(foodKey(i))
-  if(need)need.quantity-=i.quantity
+  if(need){
+   const source=i.done?'checked':i.done===0?'listed':'pantry'
+   need[source]=(need[source]||0)+i.quantity
+   need.quantity-=i.quantity
+  }
  }
- return {meals,stock,generated,missing:[...needs.values()].filter(i=>i.quantity>0),mixed:[...units].filter(([,u])=>u.size>1)}
+ return {meals,stock,generated,covered:[...needs.values()].filter(i=>i.quantity<=0),missing:[...needs.values()].filter(i=>i.quantity>0),mixed:[...units].filter(([,u])=>u.size>1)}
 }
 async function mealPost(req,db,user){
  if(req.headers.get('origin')!==new URL(req.url).origin||req.headers.get('content-type')?.split(';')[0]!=='application/x-www-form-urlencoded')return reply({},403)
@@ -283,4 +290,95 @@ async function targetIntent(db,user,{name,arguments:a}){
  if(!row)return fail()
  const {month,scope,category,cents}=row
  return await writeTarget(db,user,month,scope,category,cents,a.preview)?done({...row,currency:'AUD',applied:true}):fail()
+}
+
+// Read-only, whole-recipe quantities. No implied serving multipliers or unit conversions.
+const recipeTool={
+ name:'preview_recipe',annotations:{readOnlyHint:true},
+ description:'Preview one recipe against current pantry and open groceries. Supply whole-recipe quantities as decimal strings or null with null unit. Mark estimates explicitly. reportedOnHand means the user reported stock, not a measured amount. Check unknowns before buying. No writes, prices or reservations.',
+ inputSchema:object({recipe:str,scope:{enum:['personal','shared']},ingredients:list(object({
+  name:str,quantity:optional(str),unit:optional(str),estimated:{enum:[true,false]},reportedOnHand:{enum:[true,false]}
+ }))})
+}
+async function previewRecipe(db,user,a,prepare=false){
+ const respond=(value,isError=false)=>({isError,content:[{type:'text',text:JSON.stringify(value)}]})
+ const bad=()=>respond('Check recipe, scope and ingredient quantities. Use matching units or leave both quantity and unit null.',true)
+ if(!valid(recipeTool.inputSchema,a)||!a.ingredients.length)return bad()
+ const items=new Map()
+ for(const raw of a.ingredients){
+  const name=normal(raw.name),unit=raw.unit===null?'':normal(raw.unit)
+  if(!valid(str,name)||!valid(str,raw.name)||raw.quantity===null&&raw.unit!==null)return bad()
+  if(raw.quantity!==null&&(!valid(str,unit)||unit.length>16||!/^\d{1,3}(?:\.\d{1,3})?$/.test(raw.quantity)||!Number(raw.quantity)))return bad()
+  if(raw.quantity===null&&raw.estimated)return bad()
+  const key=foodKey({name,unit})
+  const item=items.get(key)||{name,unit,required:unit?0:null,estimated:false,reportedOnHand:false}
+  if(unit)item.required+=Math.round(Number(raw.quantity)*1000)
+  item.estimated||=raw.estimated
+  item.reportedOnHand||=raw.reportedOnHand
+  items.set(key,item)
+ }
+ const {snapshot}=await db.prepare(inventorySQL).bind(user,a.scope).first()
+ const results=JSON.parse(snapshot)
+ const ingredients=[]
+ for(const i of items.values()){
+  const matching=results.filter(r=>normal(r.name)===i.name)
+  const units=new Set([...items.values()].filter(r=>r.name===i.name&&r.unit).map(r=>r.unit))
+  const stockByUnit=new Map()
+  for(const row of matching){
+   const unit=normal(row.unit)
+   units.add(unit)
+   if(!stockByUnit.has(unit))stockByUnit.set(unit,{pantry:0,listed:0})
+   stockByUnit.get(unit)[row.source]+=row.quantity
+  }
+  const {pantry,listed}=stockByUnit.get(i.unit)||{pantry:0,listed:0}
+  const gap=i.required===null?null:Math.max(0,i.required-pantry-listed)
+  const status=!i.unit?'check quantity':pantry>=i.required?'in pantry':!gap?'on list':units.size>1?'check units':i.reportedOnHand?'check stock':'buy'
+  ingredients.push({...i,unit:i.unit||null,required:i.required===null?null:i.required/1000,
+   pantry:i.unit?pantry/1000:null,listed:i.unit?listed/1000:null,status,
+   buy:status==='buy'?gap/1000:gap===0?0:null,
+   otherUnits:[...units].filter(u=>u!==i.unit).map(unit=>({unit,pantry:(stockByUnit.get(unit)?.pantry||0)/1000,listed:(stockByUnit.get(unit)?.listed||0)/1000}))})
+ }
+ const plan={recipe:a.recipe,scope:a.scope,ingredients,
+  unpriced:ingredients.filter(i=>i.buy>0).length,needsReview:ingredients.filter(i=>i.buy===null).length,
+  basis:'One recipe only. Open list items are planned, not stock. Checked purchases and other meal allocations excluded.'}
+ if(!prepare)return respond(plan)
+ const additions=ingredients.filter(i=>i.buy>0).map(i=>({name:i.name,unit:i.unit,quantity:Math.round(i.buy*1000)}))
+ if(plan.needsReview||!additions.length||additions.some(i=>i.quantity>999999)||new TextEncoder().encode(snapshot).length>64000)
+  return respond({...plan,error:'No proposal created. Resolve unknowns or units, check quantities and ensure there is a shortfall.'},true)
+ if(!await recipeReady(db))return respond('Recipe proposals unavailable.',true)
+ const saved=await db.prepare(`INSERT INTO recipe_proposals(owner,scope,proposal,expires,snapshot,additions)
+ VALUES(?,?,?,unixepoch()+600,?,?)
+ ON CONFLICT(owner,scope) DO UPDATE SET proposal=excluded.proposal,expires=excluded.expires,
+ snapshot=excluded.snapshot,additions=excluded.additions,consumed=0 RETURNING proposal,expires`)
+ .bind(user,a.scope,crypto.randomUUID(),snapshot,JSON.stringify(additions)).first()
+ return respond({...plan,...saved})
+}
+
+const prepareRecipeTool={
+ name:'prepare_recipe_list',inputSchema:recipeTool.inputSchema,
+ description:'Only on request to add groceries. Save a 10-minute proposal replacing the previous one in this scope. Show the exact scope, buy quantities, units, estimates and unpriced items and ask for confirmation. Does not change groceries.'
+}
+const applyRecipeTool={
+ name:'apply_recipe_list',
+ description:'Only after explicit confirmation of the exact prepared recipe list. Add unpriced open items. Never automatically regenerate or retry a stale proposal.',
+ inputSchema:object({scope:recipeTool.inputSchema.properties.scope,proposal:{type:'string',pattern:'^[a-f0-9-]{36}$'},confirmed:{enum:[true]}})
+}
+// Compare the same ordered projection in the consuming statement. IDs detect
+// replacement of an open line even when its quantity remains the same.
+const inventorySQL=`SELECT json_group_array(json_object('name',name,'unit',unit,'quantity',quantity,'source',source,'id',id)) AS snapshot FROM (
+ SELECT name,unit,quantity,'pantry' AS source,'' AS id FROM pantry WHERE owner=?1 AND scope=?2
+ UNION ALL SELECT name,unit,quantity,'listed',id FROM groceries WHERE owner=?1 AND scope=?2 AND done=0
+ ORDER BY 4,1,2,5)`
+async function recipeReady(db){
+ const {results}=await db.prepare('SELECT sql FROM sqlite_schema WHERE tbl_name=? COLLATE NOCASE AND type IN (\'table\',\'trigger\')').bind('recipe_proposals').all()
+ const normalize=s=>s.replace(/\s+/g,' ').trim()
+ return results.length===2&&recipeDDL.every(sql=>results.some(r=>normalize(r.sql)===normalize(sql)))
+}
+async function applyRecipe(db,user,a){
+ const fail=()=>({isError:true,content:[{type:'text',text:'Not applied. Check confirmation, scope, expiry and current list.'}]})
+ if(!valid(applyRecipeTool.inputSchema,a)||!await recipeReady(db))return fail()
+ const row=await db.prepare(`UPDATE recipe_proposals SET consumed=1,snapshot='',additions='[]'
+ WHERE owner=?1 AND scope=?2 AND proposal=?3 AND consumed=0 AND expires>unixepoch()
+ AND snapshot=(${inventorySQL}) RETURNING consumed`).bind(user,a.scope,a.proposal).first()
+ return row?{isError:false,content:[{type:'text',text:'Added the confirmed unpriced groceries.'}]}:fail()
 }

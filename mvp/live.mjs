@@ -613,7 +613,7 @@ async function groceryView(db,user,q){
 
 async function mealPage(db,user,q){
  const scope=q.get('scope')==='shared'?'shared':'personal'
- const {meals,stock,missing,mixed}=await mealPlan(db,user,scope)
+ const {meals,stock,missing,mixed,covered}=await mealPlan(db,user,scope)
  const form=(action,key='')=>'<form method=post autocomplete=off action="/live/meals"><input type=hidden name=scope value="'+scope+'"><input type=hidden name=action value="'+action+'"><input type=hidden name=id value="'+key+'">'
  const fields='<fieldset><input aria-label="Ingredient" name=food maxlength=96 placeholder="Ingredient"><input aria-label="Quantity" name=qty type=number min=0 max=999.999 step=0.001 placeholder="Qty"><input aria-label="Unit" name=unit maxlength=16 placeholder="Unit"></fieldset>'
  const row=i=>'<div class="split pot"><b>'+esc(i.name)+'</b><span>'+i.quantity/1000+' '+esc(i.unit)+'</span></div>'
@@ -621,7 +621,12 @@ async function mealPage(db,user,q){
  html+='<section class="limits plan"><details><summary>+ Plan a meal</summary>'+form('meal',crypto.randomUUID())+'<label>Meal<input required name=name maxlength=96></label><label>Date<input required type=date name=day></label><label>Servings<input name=servings type=number required min=1 max=99 value=1></label><small>Ingredients per serving</small>'+fields+'<button type=button onclick="this.before(this.form.querySelector(\'fieldset\').cloneNode(true));this.previousElementSibling.querySelectorAll(\'input\').forEach(i=>i.value=\'\');if(this.form.querySelectorAll(\'fieldset\').length>=24)this.disabled=true">+ Ingredient</button><button>Save meal</button></form></details>'
  for(const m of meals)html+='<div class=pot><b>'+esc(m.name)+'</b><small>'+m.day+' · '+m.servings+' servings · '+(m.selected?'Selected':'Excluded')+'</small><small>'+m.ingredients.map(i=>esc(i.name)+' × '+i.quantity*m.servings/1000+' '+esc(i.unit)).join(' · ')+'</small>'+form(m.selected?'exclude':'include',m.id)+'<button>'+(m.selected?'Exclude':'Include')+'</button></form><details><summary>Remove meal</summary>'+form('remove',m.id)+'<button>Confirm removal</button></form></details></div>'
  html+='</section><section class="limits plan"><details><summary>Pantry · '+stock.length+'</summary>'+stock.map(row).join('')+'<small>Set total stock by ingredient and unit. Zero removes it.</small>'+form('stock')+fields+'<button>Set stock</button></form></details></section>'
- return html+'<section class="limits plan"><h2>Needed for selected meals</h2><small>Subtracts pantry, manual list items and checked purchases. Record each quantity once.</small>'+mixed.map(([n,u])=>'<p>'+esc(n)+' · '+esc([...u].join(' / '))+' · No unit conversion</p>').join('')+(missing.length?missing.map(row).join(''):'<p>No additional items needed.</p>')+form('sync')+'<button>Update grocery list</button></form><small>Replaces unchecked meal items only. Edited items become manual.</small></section>'
+ const coveredRows=covered.map(i=>{
+  const required=i.quantity+(i.pantry||0)+(i.checked||0)+(i.listed||0)
+  const source=(i.pantry||0)>=required?'In pantry':(i.pantry||0)+(i.checked||0)>=required?'Purchased':'On list'
+  return '<div class="split pot" style="color:var(--quiet)"><span>✓ '+esc(i.name)+' · '+required/1000+' '+esc(i.unit)+'</span><span>'+source+'</span></div>'
+ }).join('')
+ return html+'<section class="limits plan"><h2>Needed for selected meals</h2><small>Subtracts pantry, manual list items and checked purchases. Record each quantity once.</small>'+mixed.map(([n,u])=>'<p>'+esc(n)+' · '+esc([...u].join(' / '))+' · No unit conversion</p>').join('')+(missing.length?missing.map(row).join(''):'<p>No additional items needed.</p>')+(coveredRows?'<h2>Already covered</h2>'+coveredRows:'')+form('sync')+'<button>Update grocery list</button></form><small>Replaces unchecked meal items only. Edited items become manual.</small></section>'
 }
 
 const flowKinds={income:'Expected income',regular:'Regular expense',irregular:'Irregular expense',saving:'Savings contribution'}

@@ -10,6 +10,9 @@ db.exec(readFileSync('drizzle/0003_upcoming.sql','utf8'))
 db.exec(readFileSync('drizzle/0004_groceries.sql','utf8'))
 db.exec(readFileSync('drizzle/0005_meals.sql','utf8'))
 db.exec(readFileSync('drizzle/0006_forecast.sql','utf8'))
+const recipeMigration=readFileSync("drizzle/0008_recipe_proposals.sql","utf8")
+db.exec(recipeMigration)
+db.exec(recipeMigration)
 const migration=readFileSync('drizzle/0007_budget_preview.sql','utf8')
 db.exec(migration)
 db.exec(migration)
@@ -397,4 +400,83 @@ console.log('Targets: empty, mixed, inline set/edit, refresh, December to Januar
  }
  assert(value(await apply(pending.preview)).applied)
  console.log('Budget MCP validation, confirmation, isolation, expiry, replacement, stale edit and replay passed')
+}
+
+{
+ const preview=async(args,user='recipe-test')=>(await (await call('/mcp',user,{jsonrpc:'2.0',id:55,method:'tools/call',params:{name:'preview_recipe',arguments:args}})).json()).result
+ const item=(name,quantity,unit,estimated=false,reportedOnHand=false)=>({name,quantity,unit,estimated,reportedOnHand})
+ const args={recipe:'Chicken katsu',scope:'personal',ingredients:[
+  item('Soy  Sauce','1','tbsp'),item('chicken','250','g',true),item(' Chicken ','50','G'),
+  item('oil',null,null,false,true),item('rice','1','kg')]}
+ const read=async(a=args,user)=>JSON.parse((await preview(a,user)).content[0].text)
+ assert((await rpc('tools/list')).tools.find(t=>t.name==='preview_recipe').annotations.readOnlyHint)
+ assert.equal((await call('/mcp',null,{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'preview_recipe',arguments:args}})).status,401)
+ for(const patch of [{scope:'all'},{owner:'other'},{confirmed:true},{ingredients:[]},{ingredients:[item('oil','0','ml')]},{ingredients:[item('oil','1.2345','ml')]},{ingredients:[item('oil','1',null)]}]){
+  assert((await preview({...args,...patch})).isError)
+ }
+ const stock=async(food,qty,unit)=>assert.equal((await planPost({action:'stock',food,qty,unit},'recipe-test')).status,303)
+ await stock('soy sauce','2','tbsp')
+ await stock('chicken','100','g')
+ await stock('rice','50','g')
+ await postItem({...baseItem,name:'chicken',quantity:'25',unit:'g'},'recipe-test')
+ const changes=()=>db.prepare('SELECT total_changes() n').get().n
+ const n=changes(),plan=await read()
+ assert.equal(plan.ingredients.length,4)
+ assert.deepEqual(plan.ingredients.map(r=>r.buy),[0,175,null,null])
+ assert.equal(plan.unpriced,1)
+ assert.equal(plan.needsReview,2)
+ assert(plan.ingredients[1].estimated)
+ assert.equal(plan.ingredients[0].status,'in pantry')
+ assert.equal(plan.ingredients[2].status,'check quantity')
+ assert.equal(plan.ingredients[3].status,'check units')
+ assert.deepEqual(await read(),plan)
+ assert.equal((await read({...args,scope:'shared'})).ingredients[0].buy,1)
+ assert.equal((await read(args,'other')).ingredients[1].buy,300)
+ assert.equal(changes(),n)
+ await stock('chicken','300','g')
+ assert.equal((await read()).ingredients[1].buy,0)
+ await planPost({...meal,food:'soy sauce',qty:'1',unit:'tbsp'},'recipe-test')
+ assert.match(await planText('recipe-test'),/Already covered.*soy sauce.*In pantry/s)
+ assert.equal((await read({...args,ingredients:[item('soy sauce',null,null,false,true)]})).ingredients[0].otherUnits[0].pantry,2)
+ console.log('Recipe preview: scope, stock, duplicate units, unknowns, refreshed quantities, read-only and covered UI passed')
+}
+
+{
+ const owner='recipe-apply'
+ const tool=async(name,args,user=owner)=>(await (await call('/mcp',user,{jsonrpc:'2.0',id:71,method:'tools/call',params:{name,arguments:args}})).json()).result
+ const line=(name,quantity)=>({name,quantity,unit:'g',estimated:false,reportedOnHand:false})
+ const input={recipe:'Fixture',scope:'personal',ingredients:[line('Rice','25'),line(' rice ','20'),line('flour','10')]}
+ const prepare=async()=>JSON.parse((await tool('prepare_recipe_list',input)).content[0].text)
+ const apply=(proposal,patch={},user)=>tool('apply_recipe_list',{proposal,confirmed:true,scope:'personal',...patch},user)
+ const rows=()=>db.prepare('SELECT name,quantity,done,price FROM groceries WHERE owner=? ORDER BY name').all(owner)
+ assert((await tool('prepare_recipe_list',{...input,ingredients:[{...line('salt',null),unit:null}]})).isError)
+ const first=await prepare(),next=await prepare()
+ assert((await apply(first.proposal)).isError)
+ const id=next.proposal
+ for(const patch of [{scope:'shared'},{confirmed:false},{confirmed:'yes'},{extra:1}])assert((await apply(id,patch)).isError)
+ assert((await apply(id,{},'other')).isError)
+ await planPost({action:'stock',food:'rice',qty:'5',unit:'g'},owner)
+ assert((await apply(id)).isError)
+ const stale=await prepare()
+ await postItem({...baseItem,name:'rice',quantity:'4',unit:'g'},owner)
+ assert((await apply(stale.proposal)).isError)
+ const expired=await prepare()
+ db.prepare('UPDATE recipe_proposals SET expires=0 WHERE owner=?').run(owner)
+ assert((await apply(expired.proposal)).isError)
+ const ready=await prepare()
+ assert.equal(ready.ingredients[0].buy,36)
+ const prior=rows()
+ db.exec(recipeMigration)
+ db.exec("CREATE TRIGGER synthetic_abort BEFORE INSERT ON groceries WHEN NEW.name='flour' BEGIN SELECT RAISE(ABORT,'fixture'); END;")
+ await apply(ready.proposal)
+ assert.deepEqual(rows(),prior)
+ db.exec('DROP TRIGGER synthetic_abort')
+ const results=await Promise.all([apply(ready.proposal),apply(ready.proposal)])
+ assert.equal(results.filter(r=>!r.isError).length,1)
+ assert.deepEqual(rows().filter(r=>r.price===null).map(r=>[r.name,r.quantity,r.done]),[['flour',10000,0],['rice',36000,0]])
+ assert(rows().some(r=>r.price===301&&r.quantity===4000))
+ assert((await apply(ready.proposal)).isError)
+ db.exec('ALTER TABLE recipe_proposals ADD COLUMN incompatible TEXT')
+ assert((await tool('prepare_recipe_list',{...input,ingredients:[line('pepper','1')]})).isError)
+ console.log('Recipe confirmation, isolation, stale inventory, replay, rollback, preservation and schema drift passed')
 }
