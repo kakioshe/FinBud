@@ -296,6 +296,7 @@ async function saveBudget(req,db,user){
  const raw=await req.text()
  const data=new URLSearchParams(raw)
  const [month,scope,category,amount]=['month','scope','category','amount'].map(k=>data.get(k)?.trim()||'')
+ if(!await compatiblePreview(db))return reply({error:'Budget schema unavailable.'},503)
  const back=()=>new Response(null,{status:303,headers:{...headers,location:'/live/budgets?month='+month+'&scope='+scope}})
  if(data.has('preview')){
   const token=data.get('preview')
@@ -311,12 +312,24 @@ async function saveBudget(req,db,user){
    ON CONFLICT(owner,month,scope,category) DO NOTHING`).bind(month,JSON.stringify(results),user,scope,source).run()
   return back()
  }
- if(raw.length>2048||data.size!==4||!validMonth(month)||!Object.hasOwn(scopes,scope)||!valid(str,category)||/[<>"]/.test(category)||!/^\d{1,8}(?:\.\d{1,2})?$/.test(amount))return reply({error:'Check month, category and AUD amount.'},400)
+ if(raw.length>2048||data.size!==4||!validTarget(month,scope,category)||!/^\d{1,8}(?:\.\d{1,2})?$/.test(amount))return reply({error:'Check month, category and AUD amount.'},400)
  const [whole,part='']=amount.split('.')
  const cents=Number(whole)*100+Number(part.padEnd(2,'0'))
  if(!cents||!await db.prepare('SELECT 1 FROM accounts WHERE owner=? AND ownership=? LIMIT 1').bind(user,scope).first())return reply({error:'Choose an available account group and a positive amount.'},400)
- await db.prepare('INSERT INTO budgets(owner,month,scope,category,cents) VALUES(?,?,?,?,?) ON CONFLICT(owner,month,scope,category) DO UPDATE SET cents=excluded.cents').bind(user,month,scope,category,cents).run()
+ await writeTarget(db,user,month,scope,category,cents)
  return back()
+}
+function validTarget(month,scope,category){
+ return validMonth(month)&&Object.hasOwn(scopes,scope)&&valid(str,category)&&!/[<>"]/.test(category)
+}
+function writeTarget(db,user,month,scope,category,cents,preview=null){
+ return db.prepare(`INSERT INTO budgets(owner,month,scope,category,cents)
+ SELECT ?1,?2,?3,?4,?5 WHERE ?6 IS NULL OR EXISTS (
+ SELECT 1 FROM budget_preview WHERE owner=?1 AND month=?2 AND scope=?3 AND category=?4
+ AND cents=?5 AND preview=?6 AND expires>unixepoch()
+ AND EXISTS(SELECT 1 FROM accounts WHERE owner=?1 AND ownership=?3))
+ ON CONFLICT(owner,month,scope,category) DO UPDATE SET cents=excluded.cents RETURNING cents`)
+ .bind(user,month,scope,category,cents,preview).first()
 }
 async function budgetView(db,user,q,review,overview=false){
  const month=validMonth(q.get('month'))?q.get('month'):new Date(Date.now()+36000000).toISOString().slice(0,7)

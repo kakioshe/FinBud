@@ -57,7 +57,8 @@ export default {async fetch(req,env){
  if(jsonrpc!=='2.0'||!(Number.isSafeInteger(rid)||typeof rid==='string'&&rid.length<80))return reply({},400);
  const result=result=>reply({jsonrpc,id:rid,result});
  if(method==='server/discover')return result({supportedVersions:['2026-07-28'],capabilities:{tools:{}}});
- if(method==='tools/list')return result({tools:[{name:'import_up_snapshot',description:'Persist an explicitly approved, sanitized Up snapshot. Use signed integer cents, source IDs and ISO timestamps. No card details, notes or secrets.',inputSchema},{name:'import_up_savers',description:'Save approved Saver metadata only. Provide explicit linked account ID or null. For standard Savers only use positive AUD cents, YYYY-MM-DD and automation flags when known. Unknown fields must be null. ISO asOf. Up to 20.',inputSchema:saverSchema},upcomingTool,{name:'live_import_summary',description:'Read only import coverage, counts and link integrity. No amounts or identifiers.',annotations:{readOnlyHint:true},inputSchema:object({})}]});
+ if(method==='tools/list')return result({tools:[{name:'import_up_snapshot',description:'Persist an explicitly approved, sanitized Up snapshot. Use signed integer cents, source IDs and ISO timestamps. No card details, notes or secrets.',inputSchema},{name:'import_up_savers',description:'Save approved Saver metadata only. Provide explicit linked account ID or null. For standard Savers only use positive AUD cents, YYYY-MM-DD and automation flags when known. Unknown fields must be null. ISO asOf. Up to 20.',inputSchema:saverSchema},upcomingTool,{name:'live_import_summary',description:'Read only import coverage, counts and link integrity. No amounts or identifiers.',annotations:{readOnlyHint:true},inputSchema:object({})},...targetTools]});
+ if(method==='tools/call'&&targetTools.some(t=>t.name===params?.name))return result(await targetIntent(env.DB,owner,params))
  if(method==='tools/call'&&params?.name==='live_import_summary')return result({content:[{type:'text',text:JSON.stringify(await summary(env.DB,owner))}]});
  if(method==='tools/call'&&params?.name==='import_upcoming')return result(await storeUpcoming(env.DB,owner,params.arguments))
  if(method==='tools/call'&&params?.name==='import_up_savers'){
@@ -237,4 +238,49 @@ async function forecastPost(req,db,user){
   else await db.prepare('UPDATE forecast_entries SET label=?,kind=?,cents=?'+where).bind(label,kind,cents,...keys).run()
  }
  return new Response(null,{status:303,headers:{...headers,location:'/live/forecast?month='+month+'&scope='+scope}})
+}
+
+const targetTools=[
+ {name:'preview_budget_target',description:'Preview one monthly AUD target. Use Brisbane YYYY-MM. Replaces previous preview. Show current and proposed target, scope, month and category and ask for confirmation.',
+ inputSchema:object({month:{type:'string',pattern:'^20[0-9]{2}-(0[1-9]|1[0-2])$'},scope:account.properties.ownership,category:str,cents:{type:'integer',minimum:1,maximum:9999999999}})},
+ {name:'apply_budget_target',description:'Only after explicit user confirmation of the exact preview. Expires in 10 minutes. Never automatically retry with a fresh preview.',
+ inputSchema:object({preview:{type:'string',pattern:'^[0-9a-f-]{36}$'},confirmed:{type:'boolean',enum:[true]}})}
+]
+// Check metadata before cleanup or mutation. Reject drift, including extra
+// triggers on either table. No schema changes or cached approval at runtime.
+async function compatiblePreview(db){
+ try{
+  const {results}=await db.prepare(`SELECT sql FROM sqlite_schema
+   WHERE (type='table' AND name=? COLLATE NOCASE)
+   OR (type='trigger' AND tbl_name COLLATE NOCASE IN (?,?))`)
+   .bind('budget_preview','budget_preview','budgets').all()
+  const normalize=sql=>sql.replace(/\s+/g,' ').trim()
+  const actual=new Set(results.map(row=>normalize(row.sql)))
+  return results.length===4&&previewDDL.length===4&&previewDDL.every(sql=>actual.has(normalize(sql)))
+ }catch{return false}
+}
+async function targetIntent(db,user,{name,arguments:a}){
+ const done=(value,isError=false)=>({isError,content:[{type:'text',text:JSON.stringify(value)}]})
+ const fail=()=>done('Preview unavailable, changed or consumed. Check Budget before requesting a new preview.',true)
+ if(!valid(targetTools.find(t=>t.name===name).inputSchema,a))return done('Invalid target or missing confirmation.',true)
+ if(!await compatiblePreview(db))return done('Budget preview schema unavailable.',true)
+ // Primary key bounds cleanup to one row per caller, on the next intent.
+ await db.prepare('DELETE FROM budget_preview WHERE owner=? AND expires<=unixepoch()').bind(user).run()
+ if(name==='preview_budget_target'){
+  const {month,scope,cents}=a,category=a.category.trim()
+  if(!validTarget(month,scope,category)||cents<1||cents>9999999999)return done('Invalid target.',true)
+  const row=await db.prepare(`INSERT INTO budget_preview(owner,preview,expires,month,scope,category,cents,previous)
+   SELECT ?1,?2,unixepoch()+600,?3,?4,?5,?6,
+    (SELECT cents FROM budgets WHERE owner=?1 AND month=?3 AND scope=?4 AND category=?5)
+   WHERE EXISTS(SELECT 1 FROM accounts WHERE owner=?1 AND ownership=?4)
+   ON CONFLICT(owner) DO UPDATE SET preview=excluded.preview,expires=excluded.expires,month=excluded.month,
+    scope=excluded.scope,category=excluded.category,cents=excluded.cents,previous=excluded.previous
+   RETURNING preview,expires,month,scope,category,cents,previous AS previousCents`)
+   .bind(user,crypto.randomUUID(),month,scope,category,cents).first()
+  return row?done({...row,currency:'AUD'}):done('Unavailable scope.',true)
+ }
+ const row=await db.prepare('SELECT month,scope,category,cents FROM budget_preview WHERE owner=? AND preview=?').bind(user,a.preview).first()
+ if(!row)return fail()
+ const {month,scope,category,cents}=row
+ return await writeTarget(db,user,month,scope,category,cents,a.preview)?done({...row,currency:'AUD',applied:true}):fail()
 }

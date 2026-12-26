@@ -10,6 +10,9 @@ db.exec(readFileSync('drizzle/0003_upcoming.sql','utf8'))
 db.exec(readFileSync('drizzle/0004_groceries.sql','utf8'))
 db.exec(readFileSync('drizzle/0005_meals.sql','utf8'))
 db.exec(readFileSync('drizzle/0006_forecast.sql','utf8'))
+const migration=readFileSync('drizzle/0007_budget_preview.sql','utf8')
+db.exec(migration)
+db.exec(migration)
 const DB={prepare:sql=>({bind:(...v)=>({run:()=>db.prepare(sql).run(...v),all:()=>({results:db.prepare(sql).all(...v)}),first:()=>db.prepare(sql).get(...v)})}),batch:ops=>{db.exec('BEGIN');try{ops.forEach(x=>x.run());db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}}}
 const call=(path,user,data)=>worker.fetch(new Request('https://example.invalid'+path,{headers:{'content-type':'application/json',...(user?{'oai-authenticated-user-id':user}:{})},method:data?'POST':'GET',body:data?JSON.stringify(data):undefined}),{DB})
 for(const path of ['/','/live','/mcp'])assert.equal((await call(path,null,path==='/mcp'?{}:undefined)).status,401)
@@ -346,3 +349,50 @@ assert(inlinePage.includes('Set target')&&inlinePage.includes('Edit target')&&in
 for(const amount of ['5.53','7.15'])assert.equal((await postLimit({category:'Transport',amount})).status,303)
 assert((await monthHome()).includes('$7.51 of $9.65'))
 console.log('Targets: empty, mixed, inline set/edit, refresh, December to January, isolation, stale, replay, existing targets preserved')
+{
+ const intent=async(name,args,user='test')=>(await (await call('/mcp',user,{jsonrpc:'2.0',id:11,method:'tools/call',params:{name,arguments:args}})).json()).result
+ const preview=opts=>intent('preview_budget_target',{month:'2030-01',category:'Fixture',scope:'JOINT',cents:234,...opts})
+ const apply=(preview,user,confirmed=true)=>intent('apply_budget_target',{preview,confirmed},user)
+ const value=r=>JSON.parse(r.content[0].text)
+ for(const opts of [{cents:1.5},{cents:0},{cents:1e10},{scope:'ALL'},{month:'2030-13'},{category:'<bad>'},{owner:'other'}])assert((await preview(opts)).isError)
+ const first=value(await preview())
+ assert.equal(first.previousCents,null)
+ assert((await apply(first.preview,'other')).isError)
+ assert((await apply(first.preview,'test',false)).isError)
+ const next=value(await preview())
+ assert((await apply(first.preview)).isError)
+ assert(value(await apply(next.preview)).applied)
+ assert((await apply(next.preview)).isError)
+ const edit=value(await preview({cents:555}))
+ assert.equal(edit.previousCents,234)
+ db.exec("UPDATE budgets SET cents=789 WHERE category='Fixture'")
+ assert((await apply(edit.preview)).isError)
+ const expired=value(await preview())
+ db.exec("INSERT INTO budget_preview SELECT 'other',preview,0,month,scope,category,cents,previous FROM budget_preview WHERE owner='test'")
+ db.exec("UPDATE budget_preview SET expires=0 WHERE owner='test'")
+ assert((await apply(expired.preview)).isError)
+ assert.deepEqual(db.prepare('SELECT owner FROM budget_preview').all().map(r=>r.owner),['other'])
+ assert.equal(db.prepare("SELECT cents FROM budgets WHERE category='Fixture'").get().cents,789)
+ assert(value(await apply(value(await preview({cents:456})).preview)).applied)
+ const pending=value(await preview({cents:567}))
+ for(const change of [
+  'DROP TRIGGER invalidate_preview_insert',
+  'DROP TRIGGER invalidate_preview_update; CREATE TRIGGER invalidate_preview_update AFTER UPDATE ON budgets BEGIN SELECT 1; END',
+  'ALTER TABLE budget_preview ADD COLUMN unexpected TEXT',
+  'CREATE TRIGGER extra AFTER INSERT ON budget_preview BEGIN SELECT 1; END'
+ ]){
+  db.exec('SAVEPOINT drift')
+  db.exec(change)
+  db.exec(migration)
+  if(change.startsWith('DROP TRIGGER invalidate_preview_insert'))db.exec(change)
+  const before=db.prepare('SELECT total_changes() n').get().n
+  for(const response of [await preview(),await apply(pending.preview)]){
+   assert(response.isError)
+   assert.match(response.content[0].text,/schema unavailable/)
+  }
+  assert.equal(db.prepare('SELECT total_changes() n').get().n,before)
+  db.exec('ROLLBACK TO drift; RELEASE drift')
+ }
+ assert(value(await apply(pending.preview)).applied)
+ console.log('Budget MCP validation, confirmation, isolation, expiry, replacement, stale edit and replay passed')
+}
