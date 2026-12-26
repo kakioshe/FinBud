@@ -33,7 +33,7 @@ const reply=(x,status=200)=>Response.json(x,{status,headers});
 export default {async fetch(req,env){
  const owner=req.headers.get('oai-authenticated-user-id')?.trim(),path=new URL(req.url).pathname;
  if(req.method==='GET'&&path==='/manifest.webmanifest')return new Response(JSON.stringify({
- id:'/',name:'PocketNest',short_name:'PocketNest',display:'standalone',scope:'/',start_url:'/',theme_color:'#075951',background_color:'#fffbf1',
+ id:'/',name:'PocketNest',short_name:'PocketNest',display:'standalone',scope:'/',start_url:'/',theme_color:'#4942bf',background_color:'#faf9f6',
  icons:[192,512].flatMap(n=>['any','maskable'].map(purpose=>({src:'/nest-'+n+'.png',sizes:n+'x'+n,type:'image/png',purpose})))
  }),{headers:{...headers,'content-type':'application/manifest+json'}})
  if(req.method==='GET'&&Object.hasOwn(icons,path))return new Response(Uint8Array.from(atob(icons[path]),c=>c.charCodeAt(0)),{headers:{...headers,'content-type':'image/png'}})

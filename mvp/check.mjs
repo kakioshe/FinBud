@@ -115,7 +115,7 @@ const budgetPage=async(scope='JOINT',month='2026-04')=>(await call(budgetPath+'?
 const origin='https://example.invalid'
 const postLimit=(changes={},site=origin,user='test')=>worker.fetch(new Request(origin+budgetPath,{method:'POST',headers:{origin:site,'oai-authenticated-user-id':user},body:new URLSearchParams({month:'2026-04',scope:'JOINT',category:'Uncategorised',amount:'10.00',...changes})}),{DB})
 assert.equal((await call(budgetPath,null)).status,401)
-assert.match(await budgetPage(),/No limits.*Uncategorised.*[$]3.01.*No limit/s)
+assert.match(await budgetPage(),/No limits.*Uncategorised.*[$]3.01.*Set target/s)
 assert((await monthHome('JOINT','2026-05')).includes('No imported activity'))
 assert.equal((await postLimit({},'https://other.invalid')).status,403)
 assert.equal((await postLimit({},origin,'other')).status,400)
@@ -345,6 +345,8 @@ for(let i=0;i<2;i++){
 assert.deepEqual(db.prepare("SELECT cents FROM budgets WHERE owner='test' AND scope='JOINT' AND month='2027-01' ORDER BY cents").all().map(r=>r.cents),[327,1407])
 assert(!tokenOf(await jan()))
 const inlinePage=await budgetPage()
+assert.match(inlinePage,/data-budget.*class=emblem.*inputmode=decimal.*type=submit>Save.*type=reset>Cancel/s)
+assert(!inlinePage.includes('<small>No limit'))
 assert(inlinePage.includes('Set target')&&inlinePage.includes('Edit target')&&inlinePage.includes('name="category" value="Transport"'))
 for(const amount of ['5.53','7.15'])assert.equal((await postLimit({category:'Transport',amount})).status,303)
 assert((await monthHome()).includes('$7.51 of $9.65'))

@@ -1,3 +1,12 @@
+const categoryPath=category=>
+   /grocer|supermarket/.test(category)?destinations[3][2]:
+   /food|takeaway|restaurant|cafe|coffee|dining/.test(category)?destinations[5][2]:
+   /rent|housing|mortgage/.test(category)?primary[0][2]:
+   /transport|fuel|parking|^car$/.test(category)?'M3 11L6 5H18L21 11V18H3ZM3 11H21M7 14H8M16 14H17M5 18V20M19 18V20':
+   /utilit|electric|energy/.test(category)?'M14 2L4 14H11L10 22L20 10H13Z':
+   /subscription|streaming/.test(category)?destinations[1][2]:
+   /entertainment|cinema|music/.test(category)?'M5 3L21 12L5 21Z':
+   category?'M3 3H12L21 12L12 21L3 12ZM8 8H8.1':'M4 5H20V19H4ZM8 10H16M8 14H12'
 const glyph=(d,w=1.9)=>'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="'+w+'" stroke-linecap="round" stroke-linejoin="round"><path d="'+d+'"/></svg>'
 const esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
 const cash=x=>(x/100).toLocaleString('en-AU',{style:'currency',currency:'AUD'})
@@ -106,19 +115,12 @@ async function live(db,user,path,q,nonce){
   const label=t.linked?'Internal transfer':income?'Income':category?category[0].toUpperCase()+category.slice(1):'Uncategorised'
   const owner=t.ownership==='JOINT'?'Joint · 2Up':'Personal'
   const path=t.linked?primary[1][2]:income?'M12 3V16M6 10L12 16L18 10M4 20H20':
-   /grocer|supermarket/.test(category)?destinations[3][2]:
-   /food|takeaway|restaurant|cafe|coffee|dining/.test(category)?destinations[5][2]:
-   /rent|housing|mortgage/.test(category)?primary[0][2]:
-   /transport|fuel|parking|^car$/.test(category)?'M3 11L6 5H18L21 11V18H3ZM3 11H21M7 14H8M16 14H17M5 18V20M19 18V20':
-   /utilit|electric|energy/.test(category)?'M14 2L4 14H11L10 22L20 10H13Z':
-   /subscription|streaming/.test(category)?destinations[1][2]:
-   /entertainment|cinema|music/.test(category)?'M5 3L21 12L5 21Z':
-   category?'M3 3H12L21 12L12 21L3 12ZM8 8H8.1':'M4 5H20V19H4ZM8 10H16M8 14H12'
+   categoryPath(category)
   const marker=t.amount>0&&!t.linked&&!income?'Credit':''
   const icon='<span class=categoryIcon aria-hidden="true">'+glyph(path,1.8)+'</span>'
   const meta=owner+' · '+esc(t.source)
   const search=esc([t.description,t.category,t.source,t.other].filter(Boolean).join(' ')).replaceAll('"','&quot;')
-  return '<div class=row data-search="'+search+'" data-owner="'+(t.ownership==='JOINT'?'JOINT':'INDIVIDUAL')+'" data-kind="'+(t.status==='HELD'?'HELD':'SETTLED')+(t.linked?' transfer':'')+'">'+icon+'<div class=merchant><b>'+esc(title)+'</b><small class=category>'+esc(label)+'</small><small>'+meta+'</small></div><div class=right><b class="'+(t.linked?'purple':t.amount>0?'green':'')+'">'+(t.amount>0?'+':'')+cash(t.amount)+'</b><small>'+clock.format(new Date(t.createdAt))+'</small>'+(marker?'<small>'+marker+'</small>':'')+(t.status==='HELD'?'<small class=hold>Pending</small>':'')+'</div></div>'
+  return '<div class=row data-search="'+search+'" data-owner="'+(t.ownership==='JOINT'?'JOINT':'INDIVIDUAL')+'" data-kind="'+(t.status==='HELD'?'HELD':'SETTLED')+(t.linked?' transfer':'')+'">'+icon+'<div class=merchant><b>'+esc(title)+'</b><small class=category>'+esc(t.linked?label:label.replace(/\b[a-z]/g,c=>c.toUpperCase()))+'</small><small>'+meta+'</small></div><div class=right><b class="'+(t.linked?'purple':t.amount>0?'green':'')+'">'+(t.amount>0?'+':'')+cash(t.amount)+'</b><small>'+clock.format(new Date(t.createdAt))+'</small>'+(marker?'<small>'+marker+'</small>':'')+(t.status==='HELD'?'<small class=hold>Pending</small>':'')+'</div></div>'
  }
  const options=['INDIVIDUAL','JOINT'].filter(k=>results.some(r=>r.ownership===k)).map(k=>'<option value="'+k+'">'+(k==='JOINT'?'Joint · 2Up':'Personal')+'</option>').join('')
  const first=local(results.at(-1)?.createdAt||today),last=local(results[0]?.createdAt||today)
@@ -128,36 +130,164 @@ async function live(db,user,path,q,nonce){
  [...groups].map(([day,items])=>'<div class=day><h2>'+(day===local(today)?'Today':day===local(today-86400000)?'Yesterday':day)+'</h2><section>'+items.map(formatEntry).join('')+'</section></div>').join('')
 
  }
- return `<!doctype html><html lang=en data-owner="${identity}"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#075951"><meta name="apple-mobile-web-app-title" content="PocketNest"><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="icon" href="/nest-192.png"><link rel="apple-touch-icon" href="/nest-180.png"><title>PocketNest · ${title}</title><style>
- *{box-sizing:border-box}html{background:#f4f6f7;color:#17252d;font:16px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums;scroll-padding-bottom:110px}
+ return `<!doctype html><html lang=en data-owner="${identity}"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#4942bf"><meta name="apple-mobile-web-app-title" content="PocketNest"><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="icon" href="/nest-192.png"><link rel="apple-touch-icon" href="/nest-180.png"><title>PocketNest · ${title}</title><style>
+ *{box-sizing:border-box}html{background:#faf9f6;color:#161c39;font:16px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums;scroll-padding-bottom:110px}
  body{max-width:820px;margin:auto;padding:calc(16px + env(safe-area-inset-top)) max(16px,4%,env(safe-area-inset-right)) 60px max(16px,4%,env(safe-area-inset-left))}
  header,header b,.row,.tools,.destination,nav a,.quick a{display:flex;align-items:center;gap:10px}
  header,.row,.tools{justify-content:space-between}header b{font-size:19px;letter-spacing:-.7px}header img{border-radius:10px;width:32px;height:32px}header small{max-width:48%;text-align:right;font-size:12px}
- a,summary{color:#00685f;text-decoration:none;font-weight:600;font-size:15px}summary,button{cursor:pointer;min-height:44px;padding:11px 0}button{font:inherit}a:focus-visible,:focus-visible{outline:3px solid #00746c;outline-offset:3px}
- nav,.quick{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:20px 0;border-bottom:1px solid #ced8dc}
+ a,summary{color:#4942bf;text-decoration:none;font-weight:600;font-size:15px}summary,button{cursor:pointer;min-height:44px;padding:11px 0}button{font:inherit}a:focus-visible,:focus-visible{outline:3px solid #4942bf;outline-offset:3px}
+ nav,.quick{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:20px 0;border-bottom:1px solid #dcdce4}
  nav a,.quick a{justify-content:center;color:#475964;min-height:52px}svg{width:22px;height:22px;flex:none}
- nav a[aria-current]{color:#00685f;font-weight:750;box-shadow:inset 0 -3px #008478}
- .quick{margin:18px 0 0;padding-bottom:14px}.quick a{flex-direction:column;gap:6px;font-size:clamp(12px,3vw,14px)}.quick svg{color:#00776c}
- .destination{min-height:58px;font-size:16px;color:inherit;gap:16px;border-bottom:1px solid #d8e0e3}.destination svg{color:#00776c}.destination svg:last-child{margin-left:auto;width:17px;color:#54656d}
+ nav a[aria-current]{color:#4942bf;font-weight:750;box-shadow:inset 0 -3px #4942bf}
+ .quick{margin:18px 0 0;padding-bottom:14px}.quick a{flex-direction:column;gap:6px;font-size:clamp(12px,3vw,14px)}.quick svg{color:#4942bf}
+ .destination{min-height:58px;font-size:16px;color:inherit;gap:16px;border-bottom:1px solid #e4e2e3}.destination svg{color:#4942bf}.destination svg:last-child{margin-left:auto;width:17px;color:#54656d}
  h1{font-size:clamp(27px,5vw,34px);letter-spacing:-1.2px;margin:22px 0 10px}h2{font-size:18px;margin:22px 0 6px;letter-spacing:-.35px}
- small,p{display:block;color:#4c5e68;font-size:14px}p{margin:6px 0 14px}article{border-block:1px solid #ced8dc;padding:16px 0;margin:14px 0}strong{display:block;font-size:clamp(32px,7vw,44px);letter-spacing:-1.4px;color:#00685f;margin:2px 0}
- .row{padding:14px 0;overflow-wrap:anywhere;border-bottom:1px solid #d8e0e3}.row>div:first-child{flex:1;min-width:0}.row>:last-child{max-width:45%;text-align:right}.green{color:#00685f}.purple{color:#465978}[hidden]{display:none}
+ small,p{display:block;color:#586079;font-size:14px}p{margin:6px 0 14px}article{border-block:1px solid #dcdce4;padding:16px 0;margin:14px 0}strong{display:block;font-size:clamp(32px,7vw,44px);letter-spacing:-1.4px;color:#4942bf;margin:2px 0}
+ .row{padding:14px 0;overflow-wrap:anywhere;border-bottom:1px solid #e4e2e3}.row>div:first-child{flex:1;min-width:0}.row>:last-child{max-width:45%;text-align:right}.green{color:#4942bf}.purple{color:#465978}[hidden]{display:none}
  input,select{width:100%;min-width:0;padding:11px;border:1px solid #b9c7cb;background:#fafbfc;border-radius:10px;font:inherit;color:inherit;min-height:44px}.tools{margin:9px 0}footer{margin-top:24px}.empty{padding:18px 0;line-height:1.6}.method summary{width:fit-content}
- @media(max-width:700px){body{padding-bottom:calc(100px + env(safe-area-inset-bottom))}nav{position:fixed;inset:auto 0 0;z-index:5;margin:0;background:#f4f6f7;border-top:1px solid #ced8dc;border-bottom:none;padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}nav a{font-size:13px;flex-direction:column;gap:4px;min-height:65px}nav a[aria-current]{box-shadow:inset 0 3px #008478}}
- .limits{padding:10px 0}.limits form{display:flex;flex-wrap:wrap;gap:7px;margin:8px 0}.limits :is(input,select,label,button){min-width:0;max-width:100%;flex:1 1 115px;font-size:16px}.limits button{background:#075951;color:white;border:none;border-radius:12px;min-height:44px}.limits label{flex-basis:100%}.limits summary{color:#075951}.limits input[type=hidden]{display:none}
- .split{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;overflow-wrap:anywhere;font-size:16px}.pot{padding:14px 0}.pot+.pot{border-top:1px solid #d8e0e3}.pot progress{width:100%;height:10px;accent-color:#08756a}article strong{overflow-wrap:anywhere}
- .history summary{display:flex;align-items:center;justify-content:space-between;gap:5px;font-size:13px}.history summary::-webkit-details-marker{display:none}.history summary span:first-child{background:#e3efed;border-radius:8px;padding:4px 7px}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
- .day .row{align-items:flex-start;gap:8px}.categoryIcon{color:#086b62;padding-top:2px}.categoryIcon svg{width:19px;height:19px}.merchant{min-width:0;flex:1}.day .category{color:#28665f;font-weight:550}.day .right{font-variant-numeric:tabular-nums}.day h2{font-size:15px;color:#365f59;margin:12px 0 0;border-bottom:1px solid #cdd9db;padding-bottom:5px}.day .row{padding:11px 0;font-size:15px}.day section{padding:0}.day small{font-size:13px;margin-top:2px}.day .hold{background:#e4ebef;color:#405061;padding:2px 7px;border-radius:7px;width:fit-content;margin-left:auto}.day .right{flex-shrink:0}.day .purple{color:#5261a2}#count:empty{display:none}.tools+.method summary{padding:11px 0}h1{margin-bottom:12px}
- .monthTotal{position:relative;padding:12px 0;overflow-wrap:anywhere;border-bottom:1px solid #ced8dc}.monthTotal summary{position:absolute;right:0;top:0;width:44px;display:grid;place-items:center;font-size:21px;padding:0}.monthTotal summary::-webkit-details-marker{display:none}.monthTotal p{padding-right:40px}.monthTotal small span{color:#07675d;font-weight:600}.monthTotal .split{margin-top:12px}.monthTotal progress,.limits .pot progress{height:8px;width:100%;accent-color:#007568}.budgetLink{display:inline-block;padding:12px 0}.limits:has(.monthTotal)>form{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) 50px}.limits:has(.monthTotal)>form :is(input,select){padding:6px;font-size:14px}.limits:has(.monthTotal)>form button{font-size:14px;padding:2px}
+ @media(max-width:700px){body{padding-bottom:calc(100px + env(safe-area-inset-bottom))}nav{position:fixed;inset:auto 0 0;z-index:5;margin:0;background:#faf9f6;border-top:1px solid #dcdce4;border-bottom:none;padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}nav a{font-size:13px;flex-direction:column;gap:4px;min-height:65px}nav a[aria-current]{box-shadow:inset 0 3px #4942bf}}
+ .limits{padding:10px 0}.limits form{display:flex;flex-wrap:wrap;gap:7px;margin:8px 0}.limits :is(input,select,label,button){min-width:0;max-width:100%;flex:1 1 115px;font-size:16px}.limits button{background:#4942bf;color:white;border:none;border-radius:12px;min-height:44px}.limits label{flex-basis:100%}.limits summary{color:#4942bf}.limits input[type=hidden]{display:none}
+ .split{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;overflow-wrap:anywhere;font-size:16px}.pot{padding:14px 0}.pot+.pot{border-top:1px solid #e4e2e3}.pot progress{width:100%;height:10px;accent-color:#4942bf}article strong{overflow-wrap:anywhere}
+ .history summary{display:flex;align-items:center;justify-content:space-between;gap:5px;font-size:13px}.history summary::-webkit-details-marker{display:none}.history summary span:first-child{background:#eceafd;border-radius:8px;padding:4px 7px}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ .day .row{align-items:flex-start;gap:8px}.categoryIcon{color:#4942bf;padding-top:2px}.categoryIcon svg{width:19px;height:19px}.merchant{min-width:0;flex:1}.day .category{color:#4942bf;font-weight:550}.day .right{font-variant-numeric:tabular-nums}.day h2{font-size:15px;color:#4942bf;margin:12px 0 0;border-bottom:1px solid #cdd9db;padding-bottom:5px}.day .row{padding:11px 0;font-size:15px}.day section{padding:0}.day small{font-size:13px;margin-top:2px}.day .hold{background:#e4ebef;color:#405061;padding:2px 7px;border-radius:7px;width:fit-content;margin-left:auto}.day .right{flex-shrink:0}.day .purple{color:#5261a2}#count:empty{display:none}.tools+.method summary{padding:11px 0}h1{margin-bottom:12px}
+ .monthTotal{position:relative;padding:12px 0;overflow-wrap:anywhere;border-bottom:1px solid #dcdce4}.monthTotal summary{position:absolute;right:0;top:0;width:44px;display:grid;place-items:center;font-size:21px;padding:0}.monthTotal summary::-webkit-details-marker{display:none}.monthTotal p{padding-right:40px}.monthTotal small span{color:#4942bf;font-weight:600}.monthTotal .split{margin-top:12px}.monthTotal progress,.limits .pot progress{height:8px;width:100%;accent-color:#4942bf}.budgetLink{display:inline-block;padding:12px 0}.limits:has(.monthTotal)>form{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) 50px}.limits:has(.monthTotal)>form :is(input,select){padding:6px;font-size:14px}.limits:has(.monthTotal)>form button{font-size:14px;padding:2px}
  @media(max-width:400px){.limits:has(.monthTotal)>form{grid-template-columns:1fr 72px}.limits:has(.monthTotal)>form input{grid-column:1/-1}.limits:has(.monthTotal){padding-top:0}}
  main[aria-busy]{opacity:.6;pointer-events:none}.total{position:relative}.total summary{position:absolute;top:0;right:0;display:grid;place-items:center;width:44px!important;font-size:21px;padding:0}.total summary::-webkit-details-marker{display:none}.total p{font-size:14px;line-height:1.45}
- </style><header><b><img src="/nest-192.png" alt="" width=38 height=38>PocketNest</b><small>${latest?'Synced '+stamp(latest)+' AEST':'Private'}</small></header>
+ :root{--ink:#161c39;--accent:#4942bf;--paper:#faf9f6;--line:#dfdfe7;--quiet:#586079}
+ html{background:var(--paper);color:var(--ink);accent-color:var(--accent)}
+ header b{letter-spacing:-.85px;font-weight:800}header small{font-size:11px;line-height:1.4;text-wrap:balance}
+ header img{border-radius:11px}h1{font-weight:730;letter-spacing:-.045em}
+ nav a{font-weight:550;color:var(--quiet)}nav a[aria-current]{box-shadow:none;position:relative;color:var(--accent)}
+ nav a[aria-current]:before{content:"";position:absolute;bottom:0;width:28px;height:3px;border-radius:5px;background:currentColor}
+ nav a[aria-current] svg{stroke-width:2.4}
+ :focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+ main:has([data-home]) h1{margin:23px 0 4px}
+ .instant :is([data-home],[data-budget]).limits>form{display:grid;grid-template-columns:minmax(0,1.07fr) minmax(0,1fr);gap:0;border-block:1px solid var(--line);margin:0}
+ .instant :is([data-home],[data-budget])>form button{display:none}
+ .instant :is([data-home],[data-budget]).limits>form :is(input,select){grid-column:auto;background:transparent;border:0;border-radius:0;padding:4px;font-weight:600;color:var(--accent);min-height:46px;font-family:inherit}
+ .instant :is([data-home],[data-budget]).limits>form select{border-left:1px solid var(--line);padding-left:10px}
+ [data-home] .monthTotal{padding:22px 0 12px;border:0}
+ [data-home] .monthTotal strong{font-size:clamp(32px,9.6vw,50px);color:var(--ink);letter-spacing:-.055em;line-height:1.22;margin:9px 0}
+ [data-home] .monthTotal summary{top:7px;color:var(--quiet)}
+ [data-home] .monthTotal small span{font-size:12px;background:#eceafd;padding:3px 8px;border-radius:20px}
+ .dial{float:right;margin:24px 2px 8px 10px;width:68px;aspect-ratio:1;border-radius:50%;background:conic-gradient(#7065ef var(--used),#e4e2ef 0);display:grid;place-items:center}
+ .dial b{display:grid;place-items:center;background:var(--paper);width:56px;height:56px;border-radius:50%;font-size:14px}
+ .dial.excess{background:#bf4263}.excess b{color:#942346}
+ .monthTotal:has(.dial) progress{position:absolute;clip-path:inset(50%)}
+ [data-home] .split{clear:both;font-size:14px;line-height:1.5;gap:4px 12px}
+ [data-home] .monthTotal .split{margin:18px 0 3px}
+ [data-home] .monthTotal .split span{color:var(--quiet)}
+ [data-home] .budgetLink{font-size:15px;font-weight:650;padding:10px 0;min-height:44px}
+ [data-home] h2{border-top:1px solid var(--line);padding-top:19px;margin:11px 0 1px;font-size:19px}
+ [data-home] .pot{position:relative;padding:15px 0 15px 47px}
+ .emblem{position:absolute;left:0;top:14px;background:#ebe9fd;color:#4942bf;border-radius:13px;display:grid;place-items:center;width:36px;height:36px}
+ .pot:nth-child(even) .emblem{background:#e6ecf9;color:#355391}
+ .pot:nth-child(3n) .emblem{background:#f6e7e4;color:#9a4350}
+ .emblem svg{width:20px;height:20px}
+ [data-home] .pot .split{font-size:15px}.pot .split b{max-width:100%;overflow-wrap:anywhere}
+ [data-home] .pot small{font-size:13px;margin-top:3px}
+ [data-home] .pot progress{display:block;height:5px;margin:8px 0;appearance:none;border:0;border-radius:6px;overflow:hidden;background:#e4e2ef}
+ progress::-webkit-progress-bar{background:#e4e2ef}progress::-webkit-progress-value{background:#7166de;border-radius:6px}
+ @media(max-width:700px){nav{background:#faf9f6fa;border-color:var(--line)}nav a[aria-current]:before{top:0}nav a{font-size:12px;min-height:66px}}
+ @media(min-width:850px){[data-home]{display:grid;grid-template-columns:1fr 1fr;gap:0 44px;align-content:start;align-items:start}
+ [data-home]>*{grid-column:2}[data-home].limits>form{grid-column:1/-1;grid-template-columns:180px 180px}
+ [data-home] .monthTotal{grid-column:1;grid-row:2/8}[data-home] h2{grid-row:2;border:0;margin-top:0}
+ [data-home] .budgetLink{grid-column:1;grid-row:8}}
+ [data-budget] .monthTotal strong{color:var(--ink)}
+ [data-budget] .monthTotal{padding:16px 0}
+ [data-budget] .monthTotal>small:first-of-type{padding-right:40px}
+ [data-budget] .monthTotal .split{font-size:14px}
+ [data-budget]>.pot{position:relative;padding:14px 0 6px 46px}
+ [data-budget]>.pot>.split{font-size:15px;gap:4px 12px}
+ [data-budget]>.pot small{font-size:13px}
+ [data-budget]>.pot progress{display:block;height:5px;margin:9px 0;appearance:none;border-radius:6px;overflow:hidden}
+ .pot[data-over] progress::-webkit-progress-value{background:#b03959}
+ .pot[data-over]>small{color:#962641}
+ [data-budget] summary{min-height:44px;display:flex;align-items:center;font-size:14px;font-weight:620;cursor:pointer;overflow-wrap:anywhere}
+ [data-budget] summary::-webkit-details-marker{display:none}
+ [data-budget] .monthTotal summary{font-size:21px;justify-content:center}
+ .target summary:after,.copy summary:after{content:'›';font-size:19px;margin-left:7px}
+ :is(.target,.copy)[open]>summary:after{transform:rotate(90deg)}
+ .target form{padding:0 0 12px;scroll-margin-bottom:96px}
+ .target form label{font-size:14px;font-weight:600}
+ .target form input{display:block;margin-top:6px;background:transparent;border-color:#aaaabd}
+ .target form small{width:100%;margin-bottom:5px}
+ .target form button{flex:1 1 0;cursor:pointer;font-weight:650}
+ .target button[type=reset]{background:#ebeaf4;color:var(--accent)}
+ .pot .target[open] form{margin-left:-46px}
+ .target[open]{scroll-margin-block:8px 82px}
+ .target form :focus{scroll-margin-bottom:96px}
+ main>input[type=search]{background:#eeedf2;border:0;border-radius:14px;padding-inline:15px}
+ main>input[type=search]::placeholder{color:#575b71}
+ main>.tools{border-bottom:1px solid var(--line);gap:0;margin:4px 0}
+ main>.tools select{background:transparent;border:none;border-radius:0;font-size:14px;font-weight:600;color:var(--accent);padding:5px}
+ main>.tools select+select{border-left:1px solid var(--line);padding-left:10px}
+ .history summary{min-height:44px;color:var(--accent)}
+ .history summary span:first-child{font-size:12px}
+ .day h2{font-size:14px;color:var(--quiet);letter-spacing:0}
+ .day .categoryIcon{display:grid;place-items:center;flex:none;width:32px;height:32px;background:#ebe9fd;border-radius:11px;padding:0}
+ .day .merchant b{font-weight:640}.day .merchant small{font-size:12px}
+ .day .right{max-width:42%;font-size:14px}.day .hold{background:#f4e5da;color:#854020}
+ #count:empty{display:none}
+ .destination{font-weight:580;min-height:63px}.destination svg:first-child{width:34px;height:34px;padding:7px;background:#ebe9fd;border-radius:11px}
+ @media(max-width:700px){nav a{min-height:60px;gap:3px}}
+ </style><header><b><img src="/nest-192.png" alt="" width=38 height=38>PocketNest</b><small>${latest?(Date.now()-Date.parse(latest)>86400000?'Stale · ':'')+'Synced '+stamp(latest)+' AEST':'Private'}</small></header>
  ${shellLinks(path)}
  <main>
  <h1>${title}</h1>${future?body:!s.accounts?'<section class=empty>No imports yet. Your accounts will appear after the first successful sync.</section>':
  (activity&&!s.transactions?'<section class=empty>Waiting for transaction history. Account balances are available in Savings.</section>':body)}
  </main><script>
+ // Native form POST under no-referrer can send Origin: null. Fetch in
+ // CORS mode preserves the browser's Origin while keeping the URL private.
+ document.addEventListener('submit',async e=>{
+ const form=e.target
+ if(!form.matches('[data-budget] form[method=post]'))return
+ e.preventDefault()
+ if(form.hasAttribute('aria-busy'))return
+ form.setAttribute('aria-busy','true')
+ const data=new URLSearchParams(new FormData(form))
+ const controls=[...form.elements]
+ controls.forEach(c=>c.disabled=true)
+ try{
+ const response=await fetch('/live/budgets',{method:'POST',body:data,credentials:'same-origin',cache:'no-store',mode:'cors',referrerPolicy:'no-referrer'})
+ if(!form.isConnected)return
+ if(response.status===401||response.status===403||response.redirected&&response.headers.get('X-PocketNest')!=='shell25'){
+ document.body.replaceChildren();location.reload();return
+ }
+ if(response.ok&&response.redirected){
+ const next=new URL(response.url)
+ if(next.origin===location.origin&&next.pathname==='/live/budgets'){
+ location.replace(next.href);return
+ }
+ }
+ const error=new Error()
+ error.stale=response.status===409
+ throw error
+ }catch(error){
+ controls.forEach(c=>c.disabled=false)
+ form.removeAttribute('aria-busy')
+ let note=form.querySelector('[role=alert]')
+ if(!note){note=document.createElement('small');note.setAttribute('role','alert');form.append(note)}
+ note.textContent=error.stale?'Targets changed. Reload to review.':'Save unconfirmed. Reload to check your target.'
+ }
+ })
+ document.addEventListener('reset',e=>{
+ const panel=e.target.closest('details.target')
+ if(panel){panel.open=false;panel.querySelector('summary').focus()}
+ })
+ document.addEventListener('keydown',e=>{
+ if(e.key==='Escape')e.target.closest('details.target[open]')?.querySelector('form').reset()
+ })
  function bindFilters(){
+ for(const panel of document.querySelectorAll('details.target')){
+ panel.ontoggle=()=>{
+ if(panel.open&&panel.isConnected){
+ const input=panel.querySelector('input:not([type=hidden])')
+ input.focus({preventScroll:true})
+ panel.scrollIntoView({block:'nearest'})
+ }
+ }
+ }
  const input=document.querySelector('input[type=search]')
  if(input){
  const [scope,kind]=document.querySelectorAll('select'),rows=[...document.querySelectorAll('.row')]
@@ -193,7 +323,10 @@ async function live(db,user,path,q,nonce){
  location.reload()
  }
  function save(key,doc){
- if(!tabs.has(key))return
+ if(!tabs.has(key)){
+ const u=new URL(key)
+ if(!['/','/live','/live/budgets'].includes(u.pathname)||!u.searchParams.has('month')||!u.searchParams.has('scope')||views.size>=8&&!views.has(key))return
+ }
  clearTimeout(views.get(key)?.timer)
  const timer=setTimeout(()=>views.delete(key),30000)
  views.set(key,{doc,at:Date.now(),timer})
@@ -224,11 +357,22 @@ async function live(db,user,path,q,nonce){
  function warm(){
  if(!document.hidden&&!locked)for(const key of tabs)if(!views.has(key))load(key).catch(()=>{})
  }
- if(tabs.has(location.href))save(location.href,document.cloneNode(true))
+ if(tabs.has(location.href)||document.querySelector('[data-home],[data-budget]'))save(location.href,document.cloneNode(true))
  warm()
  addEventListener('pagehide',clearViews)
  addEventListener('submit',clearViews,true)
- addEventListener('change',e=>{if(e.target.matches('select,input[type=month]'))clearViews()},true)
+ addEventListener('change',e=>{
+ const field=e.target
+ if(!field.matches('select,input[type=month]'))return
+ if(!field.closest('[data-home],[data-budget]')){clearViews();return}
+ if(field.name==='scope')clearViews()
+ if(field.form.checkValidity()&&(!field.value.includes('-')||/^20[0-9]{2}-/.test(field.value))){
+ const url=new URL(location.pathname,location.origin)
+ url.search=new URLSearchParams(new FormData(field.form))
+ if(url.href!==location.href)location.assign(url.href)
+ }
+ },true)
+ document.documentElement.classList.add('instant')
  document.addEventListener('visibilitychange',async()=>{
  clearViews()
  if(document.hidden){locked=true;document.body.hidden=true;return}
@@ -347,8 +491,8 @@ async function budgetView(db,user,q,review,overview=false){
  WHERE e.owner=? AND a.ownership=? AND strftime('%Y-%m',e.createdAt,'+10 hours')=? GROUP BY label ORDER BY spent DESC`).bind(user,scope,month).all()
  const coverage=rows.length?'Partial imports · '+local(rows.map(r=>r.first).sort()[0])+' – '+local(rows.map(r=>r.last).sort().at(-1)):'No imported activity this month'
  const field=(name,value)=>'<input type=hidden name="'+name+'" value="'+esc(value).replaceAll('"','&quot;')+'">'
- const editor=(p,label=p?.category)=>'<details><summary>'+(p?'Edit target':label?'Set target':'+ Add category')+'</summary><form method=post autocomplete=off action="/live/budgets">'+field('month',month)+field('scope',scope)+(label?field('category',label):'<label>Category<input required maxlength=96 name=category list=categories></label>')+'<label>Monthly target · AUD<input required inputmode=decimal name=amount type=number min=0.01 max=99999999.99 step=0.01 value="'+(p?(p.cents/100).toFixed(2):'')+'"></label><button>Save · '+scopes[scope]+' · '+month+'</button></form></details>'
- let html='<section class=limits><form><input type=month required aria-label="Month" name=month value="'+month+'"><select aria-label="Account group" name=scope>'+groups.map(g=>'<option value="'+g.ownership+'" '+(scope===g.ownership?'selected':'')+'>'+scopes[g.ownership]+'</option>').join('')+'</select><button>View</button></form>'
+ const editor=(p,label=p?.category)=>'<details class=target><summary aria-label="'+(p?'Edit target for ':label?'Set target for ':'Add category')+esc(label||'').replaceAll('"','&quot;')+'">'+(p?'Edit target':label?'Set target':'+ Add category')+'</summary><form method=post autocomplete=off action="/live/budgets">'+field('month',month)+field('scope',scope)+(label?field('category',label):'<label>Category<input required maxlength=96 name=category list=categories></label>')+'<label>Monthly target · AUD<input required inputmode=decimal name=amount type=number min=0.01 max=99999999.99 step=0.01 value="'+(p?(p.cents/100).toFixed(2):'')+'"></label><small>'+scopes[scope]+' · '+month+'</small><button type=submit>Save</button><button type=reset>Cancel</button></form></details>'
+ let html='<section class=limits '+(overview?'data-home':review?'':'data-budget')+'><form><input type=month required aria-label="Month" name=month value="'+month+'"><select aria-label="Account group" name=scope>'+groups.map(g=>'<option value="'+g.ownership+'" '+(scope===g.ownership?'selected':'')+'>'+scopes[g.ownership]+'</option>').join('')+'</select><button>View</button></form>'
  if(review){
   html+='<small>'+coverage+' · Brisbane</small></section>'
   if(!rows.length)return html
@@ -379,6 +523,7 @@ async function budgetView(db,user,q,review,overview=false){
  const target='/live/budgets?month='+month+'&amp;scope='+scope
 
  html+='<div class=monthTotal><details><summary aria-label="About monthly spending">ⓘ</summary><p>'+coverage+' · Brisbane. Settled AUD debits only. Transfers, credits and pending charges are excluded. Remaining amounts cover categories with limits.</p></details>'
+ if(overview&&limit&&rows.length&&used/limit<10&&cash(total).length<11)html+='<div aria-hidden="true" class="dial'+(used>limit?' excess':'')+'" style="--used:'+Math.min(100,100*used/limit)+'%"><b>'+Math.floor(used/limit*100)+'%</b></div>'
  html+=rows.length?'<small>Spent · <span>Partial imports</span></small><strong>'+cash(total)+'</strong>':'<b>No imported activity this month</b>'
  if(held)html+='<small>'+cash(held)+' pending</small>'
  if(limit&&rows.length)html+='<div class=split><b>'+left(limit-used)+'</b><span>'+cash(used)+' of '+cash(limit)+'</span></div>'+bar(used,limit)+(total>used?'<small>'+cash(total-used)+' without limits</small>':'')
@@ -397,9 +542,11 @@ async function budgetView(db,user,q,review,overview=false){
  else if(rows.length)html+='<small>No imported expenses</small>'
  for(const r of overview?items.slice(0,4):items){
   const p=r.plan
-  html+='<div class=pot><div class=split><b>'+esc(r.label)+'</b><b>'+(rows.length?cash(r.spent):'—')+'</b></div>'
+  const display=r.label.replace(/[-_]+/g,' ').replace(/\S+/g,w=>w[0].toUpperCase()+w.slice(1).toLowerCase())
+  const badge='<span class=emblem>'+glyph(categoryPath(display.toLowerCase()),1.8)+'</span>'
+  html+='<div class=pot '+(p&&r.spent>p.cents?'data-over':'')+'>'+badge+'<div class=split><b>'+esc(display)+'</b><b>'+(rows.length?cash(r.spent):'—')+'</b></div>'
   if(p)html+=(rows.length?bar(r.spent,p.cents)+'<small>'+left(p.cents-r.spent):'<small>Awaiting activity')+(r.held?' · '+cash(r.held)+' pending':'')+' · '+cash(p.cents)+' limit</small>'
-  else html+='<small>No limit'+(r.held?' · '+cash(r.held)+' pending':'')+'</small>'
+  else if(r.held)html+='<small>'+cash(r.held)+' pending</small>'
   if(!overview)html+=editor(p,r.label)
   html+='</div>'
  }
@@ -449,7 +596,7 @@ async function groceryView(db,user,q){
   field('Estimated AUD per unit','price',i?.price!=null?(i.price/100).toFixed(2):'','type=number min=0 step=0.01 max=99999.99')+
   '<details><summary>Store, source &amp; date</summary>'+field('Store','store',i?.store)+field('Source label','source',i?.source)+field('Price date','pricedOn',i?.pricedOn,'type=date')+'</details><button>'+(i?'Save changes':'Add item')+'</button></form>'+
   (i?'<details><summary>Remove item</summary>'+form(i.id,'remove')+'<button>Confirm removal</button></form></details>':'')+'</details>'
- let html='<style>.shop form>details{width:100%}.shop input{display:block;width:100%}.shop .tick{display:inline-flex;margin:0}.shop .tick button{padding:0 12px}.shop small{overflow-wrap:anywhere}.shop .choice{padding:10px;border-radius:10px}.shop [aria-current=page]{background:#ccefe1}</style><section class="limits shop"><div class=split>'+
+ let html='<style>.shop form>details{width:100%}.shop input{display:block;width:100%}.shop .tick{display:inline-flex;margin:0}.shop .tick button{padding:0 12px}.shop small{overflow-wrap:anywhere}.shop .choice{padding:10px;border-radius:10px}.shop [aria-current=page]{background:#e4e2ff}</style><section class="limits shop"><div class=split>'+
  ['personal','shared'].map(k=>'<a class=choice href="?scope='+k+'" aria-current="'+(scope===k?'page':'false')+'">'+(k==='personal'?'Personal':'Shared')+'</a>').join('')+'</div><small>Private planning lists · Only you have access</small><a href="/live/meals?scope='+scope+'">Meals &amp; pantry →</a>'+editor(null)+'</section>'
  if(!items.length)return html+'<section class=empty>This list is empty.</section>'
  html+='<article><small>Estimated subtotal · Still to buy</small><strong>'+cash(open.reduce((n,i)=>n+cost(i),0))+'</strong><div>'+open.length+' remaining · '+open.filter(i=>i.price===null).length+' unpriced</div></article>'
