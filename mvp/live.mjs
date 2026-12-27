@@ -130,7 +130,7 @@ async function live(db,user,path,q,nonce){
  [...groups].map(([day,items])=>'<div class=day><h2>'+(day===local(today)?'Today':day===local(today-86400000)?'Yesterday':day)+'</h2><section>'+items.map(formatEntry).join('')+'</section></div>').join('')
 
  }
- return `<!doctype html><html lang=en data-owner="${identity}"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#4942bf"><meta name="apple-mobile-web-app-title" content="PocketNest"><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="icon" href="/nest-192.png"><link rel="apple-touch-icon" href="/nest-180.png"><title>PocketNest · ${title}</title><style>
+ return `<!doctype html><html lang=en data-owner="${identity}"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#4942bf"><meta name="apple-mobile-web-app-title" content="PocketNest"><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="icon" href="/nest-192.png?v=31"><link rel="apple-touch-icon" href="/nest-180.png?v=31"><title>PocketNest · ${title}</title><style>
  *{box-sizing:border-box}html{background:#faf9f6;color:#161c39;font:16px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums;scroll-padding-bottom:110px}
  body{max-width:820px;margin:auto;padding:calc(16px + env(safe-area-inset-top)) max(16px,4%,env(safe-area-inset-right)) 60px max(16px,4%,env(safe-area-inset-left))}
  header,header b,.row,.tools,.destination,nav a,.quick a{display:flex;align-items:center;gap:10px}
@@ -231,7 +231,7 @@ async function live(db,user,path,q,nonce){
  #count:empty{display:none}
  .destination{font-weight:580;min-height:63px}.destination svg:first-child{width:34px;height:34px;padding:7px;background:#ebe9fd;border-radius:11px}
  @media(max-width:700px){nav a{min-height:60px;gap:3px}}
- </style><header><b><img src="/nest-192.png" alt="" width=38 height=38>PocketNest</b><small>${latest?(Date.now()-Date.parse(latest)>86400000?'Stale · ':'')+'Synced '+stamp(latest)+' AEST':'Private'}</small></header>
+ </style><header><b><img src="/nest-192.png?v=31" alt="" width=38 height=38>PocketNest</b><small>${latest?(Date.now()-Date.parse(latest)>86400000?'Stale · ':'')+'Synced '+stamp(latest)+' AEST':'Private'}</small></header>
  ${shellLinks(path)}
  <main>
  <h1>${title}</h1>${future?body:!s.accounts?'<section class=empty>No imports yet. Your accounts will appear after the first successful sync.</section>':
