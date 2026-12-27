@@ -4,7 +4,12 @@ const optional=s=>({anyOf:[s,{type:'null'}]});
 const account=object({id,ownership:{enum:['INDIVIDUAL','JOINT']},type:{enum:['TRANSACTIONAL','SAVER','HOME_LOAN']},name:str,balance:cents,currency,asOf:date});
 const entry=object({id,accountId:id,amount:cents,currency,status:{enum:['HELD','SETTLED']},description:str,category:optional(str),createdAt:date,settledAt:optional(date),transferAccountId:optional(id),asOf:date});
 const list=items=>({type:'array',items,maxItems:20});
-const inputSchema=object({accounts:list(account),transactions:list(entry)});
+// Keep the original SQL columns separate from the optional Up relationships.
+const upEntry={...entry,required:entry.required.filter(k=>k!=='category'),properties:{
+ ...entry.properties,categoryId:optional(id),parentCategoryId:optional(id),
+ tags:{...list(str),uniqueItems:true},isCategorizable:optional({enum:[true,false]})
+}}
+const inputSchema=object({accounts:list(account),transactions:list(upEntry)});
 const flag=optional({enum:[true,false]})
 const saver=object({id,accountId:optional(id),ownership:account.properties.ownership,saverType:str,name:str,goalAmount:optional({...cents,minimum:1}),goalDate:optional({type:'string',pattern:'^[0-9]{4}-[0-9]{2}-[0-9]{2}$'}),autoTransferEnabled:flag,autoTransferPaused:flag,asOf:date})
 const saverSchema=object({savers:list(saver)})
@@ -12,6 +17,14 @@ function valid(s,x){
  if(s.anyOf)return s.anyOf.some(y=>valid(y,x));
  if(s.enum)return s.enum.includes(x);
  if(s.type==='null')return x===null;
+ if(s===upEntry){
+  if(!x||typeof x!=='object'||Array.isArray(x)||!s.required.every(k=>Object.hasOwn(x,k))||
+   !Object.keys(x).every(k=>Object.hasOwn(s.properties,k)&&valid(s.properties[k],x[k])))return false
+  if(x.tags&&(x.tags.some(t=>t!==t.trim())||new Set(x.tags).size!==x.tags.length))return false
+  if(x.category===null&&x.categoryId!=null||x.categoryId===null&&x.category!=null)return false
+  if(x.parentCategoryId!=null&&(!x.categoryId||x.categoryId===x.parentCategoryId))return false
+  return true
+ }
  if(s.type==='object')return !!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===s.required.length&&s.required.every(k=>Object.hasOwn(x,k)&&valid(s.properties[k],x[k]));
  if(s.type==='array')return Array.isArray(x)&&x.length<=s.maxItems&&x.every(v=>valid(s.items,v));
  if(s.type==='integer')return Number.isSafeInteger(x)&&Math.abs(x)<=1e12;
@@ -23,10 +36,47 @@ function valid(s,x){
 }
 function statement(db,owner,s,x){
  const table=s===saver?'saver_metadata':s===account?'accounts':'entries',cols=s.required;
- const update=cols.slice(1).map(k=>k+'=excluded.'+k).join(',');
- const guard=s!==entry?'':" AND entries.accountId=excluded.accountId AND (entries.status='HELD' OR excluded.status='SETTLED')";
+ const update=cols.slice(1).filter(k=>k!=='category'||x.category!==undefined).map(k=>k+'=excluded.'+k).join(',');
+ const guard=s!==entry?'':" AND entries.accountId=excluded.accountId AND (entries.status='HELD' OR excluded.status='SETTLED') AND (excluded.asOf>entries.asOf OR (entries.status='HELD' AND excluded.status='SETTLED'))";
  const sql='INSERT INTO '+table+'(owner,'+cols.join(',')+') VALUES (?,'+cols.map(()=>'?').join(',')+') ON CONFLICT(owner,id) DO UPDATE SET '+update+' WHERE excluded.asOf>='+table+'.asOf'+guard;
- return db.prepare(sql).bind(owner,...cols.map(k=>typeof x[k]==='boolean'?Number(x[k]):x[k]&&s.properties[k]===date?new Date(x[k]).toISOString():k==='settledAt'&&x[k]?new Date(x[k]).toISOString():x[k]))
+ return db.prepare(sql).bind(owner,...cols.map(k=>x[k]===undefined?null:typeof x[k]==='boolean'?Number(x[k]):x[k]&&s.properties[k]===date?new Date(x[k]).toISOString():k==='settledAt'&&x[k]?new Date(x[k]).toISOString():x[k]))
+}
+// Both statements run in one D1 batch. Check the pre-update row before
+// changing metadata so an older page cannot undo a newer observation.
+function entryStatements(db,user,t){
+ const category=t.categoryId===null?null:t.category
+ const row=statement(db,user,entry,{...t,category})
+ if(category===undefined&&t.categoryId===undefined&&t.tags===undefined&&t.isCategorizable===undefined&&t.parentCategoryId===undefined)return [row]
+ // A changed legacy label invalidates a stale mapping. Never infer an ID from a display name.
+ const replaces=`(?10 OR (?13 IS NOT NULL AND EXISTS (
+ SELECT 1 FROM entries WHERE owner=?1 AND id=?2 AND category IS NOT ?13)))`
+ const meta=db.prepare(`INSERT INTO entry_metadata(owner,id,categoryId,parentCategoryId,tags,isCategorizable)
+ SELECT ?1,?2,?3,?4,?5,?6 WHERE NOT EXISTS (
+  SELECT 1 FROM entries WHERE owner=?1 AND id=?2 AND (
+   accountId<>?7 OR asOf>?8 OR (status='SETTLED' AND ?9='HELD') OR
+   (asOf=?8 AND NOT(status='HELD' AND ?9='SETTLED'))))
+ ON CONFLICT(owner,id) DO UPDATE SET
+ categoryId=CASE WHEN ${replaces} THEN excluded.categoryId ELSE entry_metadata.categoryId END,
+ parentCategoryId=CASE WHEN ?11 OR (${replaces} AND excluded.categoryId IS NOT entry_metadata.categoryId)
+  THEN excluded.parentCategoryId ELSE entry_metadata.parentCategoryId END,
+ tags=coalesce(excluded.tags,entry_metadata.tags),
+ isCategorizable=CASE WHEN ?12 THEN excluded.isCategorizable ELSE entry_metadata.isCategorizable END`)
+ .bind(user,t.id,t.categoryId??null,t.parentCategoryId??null,t.tags?JSON.stringify(t.tags):null,
+ t.isCategorizable==null?null:Number(t.isCategorizable),t.accountId,new Date(t.asOf).toISOString(),t.status,
+ Number(t.categoryId!==undefined||category===null),Number(t.parentCategoryId!==undefined||category===null),
+ Number(t.isCategorizable!==undefined),category??null)
+ // IDs are not display labels. Compare the previous mapping before replacing
+ // it in this atomic batch. An unchanged ID keeps the label used by budgets.
+ if(category===undefined&&t.categoryId!==undefined){
+  const clearChanged=db.prepare(`UPDATE entries SET category=NULL
+   WHERE owner=?1 AND id=?2 AND accountId=?3 AND category IS NOT NULL
+   AND (status='HELD' OR ?4='SETTLED')
+   AND (asOf<?5 OR (asOf=?5 AND status='HELD' AND ?4='SETTLED'))
+   AND NOT EXISTS (SELECT 1 FROM entry_metadata WHERE owner=?1 AND id=?2 AND categoryId=?6)`)
+   .bind(user,t.id,t.accountId,t.status,new Date(t.asOf).toISOString(),t.categoryId)
+  return [clearChanged,meta,row]
+ }
+ return [meta,row]
 }
 const headers={'cache-control':'private, no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; manifest-src 'self'; img-src 'self' data:; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"};
 const reply=(x,status=200)=>Response.json(x,{status,headers});
@@ -57,7 +107,7 @@ export default {async fetch(req,env){
  if(jsonrpc!=='2.0'||!(Number.isSafeInteger(rid)||typeof rid==='string'&&rid.length<80))return reply({},400);
  const result=result=>reply({jsonrpc,id:rid,result});
  if(method==='server/discover')return result({supportedVersions:['2026-07-28'],capabilities:{tools:{}}});
- if(method==='tools/list')return result({tools:[{name:'import_up_snapshot',description:'Persist an explicitly approved, sanitized Up snapshot. Use signed integer cents, source IDs and ISO timestamps. No card details, notes or secrets.',inputSchema},{name:'import_up_savers',description:'Save approved Saver metadata only. Provide explicit linked account ID or null. For standard Savers only use positive AUD cents, YYYY-MM-DD and automation flags when known. Unknown fields must be null. ISO asOf. Up to 20.',inputSchema:saverSchema},upcomingTool,{name:'live_import_summary',description:'Read only import coverage, counts and link integrity. No amounts or identifiers.',annotations:{readOnlyHint:true},inputSchema:object({})},...targetTools,recipeTool,prepareRecipeTool,applyRecipeTool]});
+ if(method==='tools/list')return result({tools:[{name:'import_up_snapshot',description:'Persist an approved Up page. Original transaction id. asOf is the page observation time, not transaction date. Newer observations win, ties only settle HELD. categoryId and parentCategoryId are Up relationship IDs (send leaf with parent), category is optional legacy label. Omit unknown metadata. category:null clears both IDs, tags:[] clears tags. Never infer deletions from missing rows. Use signed integer cents, source IDs and ISO timestamps. No card details, notes or secrets.',inputSchema},{name:'import_up_savers',description:'Save approved Saver metadata only. Provide explicit linked account ID or null. For standard Savers only use positive AUD cents, YYYY-MM-DD and automation flags when known. Unknown fields must be null. ISO asOf. Up to 20.',inputSchema:saverSchema},upcomingTool,{name:'live_import_summary',description:'Read only import coverage, counts and link integrity. No amounts or identifiers.',annotations:{readOnlyHint:true},inputSchema:object({})},...targetTools,recipeTool,prepareRecipeTool,applyRecipeTool]});
  if(method==='tools/call'&&params?.name===prepareRecipeTool.name)return result(await previewRecipe(env.DB,owner,params.arguments,true))
  if(method==='tools/call'&&params?.name===applyRecipeTool.name)return result(await applyRecipe(env.DB,owner,params.arguments))
  if(method==='tools/call'&&params?.name===recipeTool.name)return result(await previewRecipe(env.DB,owner,params.arguments))
@@ -79,8 +129,8 @@ export default {async fetch(req,env){
  if(!valid(inputSchema,payload))return finish('Invalid fields',true);
  const {accounts,transactions}=payload;
  if(!accounts.length&&!transactions.length||transactions.some(t=>(t.status==='HELD')!==(t.settledAt===null)||Date.parse(t.createdAt)>Date.parse(t.asOf)||t.settledAt&&(Date.parse(t.settledAt)<Date.parse(t.createdAt)||Date.parse(t.settledAt)>Date.parse(t.asOf))||t.accountId===t.transferAccountId))return finish('Invalid snapshot',true);
- await env.DB.batch([...accounts.map(x=>statement(env.DB,owner,account,x)),...transactions.map(x=>statement(env.DB,owner,entry,x))]);
- return finish('Processed '+accounts.length+' accounts and '+transactions.length+' transactions. Older updates ignored.')
+ await env.DB.batch([...accounts.map(x=>statement(env.DB,owner,account,x)),...transactions.flatMap(x=>entryStatements(env.DB,owner,x))]);
+ return finish('Processed '+accounts.length+' accounts and '+transactions.length+' transactions submitted. Older observations and transaction ties ignored except settlement. Missing rows retained.')
  }catch{return reply({error:'Request rejected'},400)}
 }}
 

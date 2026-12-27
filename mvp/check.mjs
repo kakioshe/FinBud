@@ -16,6 +16,9 @@ db.exec(recipeMigration)
 const migration=readFileSync('drizzle/0007_budget_preview.sql','utf8')
 db.exec(migration)
 db.exec(migration)
+const metadataMigration=readFileSync('drizzle/0009_entry_metadata.sql','utf8')
+db.exec(metadataMigration)
+db.exec(metadataMigration)
 const DB={prepare:sql=>({bind:(...v)=>({run:()=>db.prepare(sql).run(...v),all:()=>({results:db.prepare(sql).all(...v)}),first:()=>db.prepare(sql).get(...v)})}),batch:ops=>{db.exec('BEGIN');try{ops.forEach(x=>x.run());db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}}}
 const call=(path,user,data)=>worker.fetch(new Request('https://example.invalid'+path,{headers:{'content-type':'application/json',...(user?{'oai-authenticated-user-id':user}:{})},method:data?'POST':'GET',body:data?JSON.stringify(data):undefined}),{DB})
 for(const path of ['/','/live','/mcp'])assert.equal((await call(path,null,path==='/mcp'?{}:undefined)).status,401)
@@ -479,4 +482,80 @@ console.log('Targets: empty, mixed, inline set/edit, refresh, December to Januar
  db.exec('ALTER TABLE recipe_proposals ADD COLUMN incompatible TEXT')
  assert((await tool('prepare_recipe_list',{...input,ingredients:[line('pepper','1')]})).isError)
  console.log('Recipe confirmation, isolation, stale inventory, replay, rollback, preservation and schema drift passed')
+}
+
+{
+ const stamp=n=>'2026-08-'+String(n).padStart(2,'0')+'T10:00:00Z'
+ const old={...t,id:'historic',createdAt:'2020-01-02T00:00:00Z',settledAt:'2020-01-03T00:00:00Z',status:'SETTLED',asOf:stamp(1)}
+ delete old.category
+ const importOne=async(n,patch)=>send([{...old,...patch,asOf:stamp(n)}])
+ const state=()=>db.prepare("SELECT category,categoryId,parentCategoryId,tags,isCategorizable,amount FROM entries JOIN entry_metadata USING(owner,id) WHERE owner='test' AND id='historic'").get()
+ const initial={category:'Groceries',categoryId:'groceries',parentCategoryId:'food',tags:['Lunch','Family'],isCategorizable:true}
+ assert(!(await importOne(1,initial)).isError)
+ const saved=state()
+ assert.equal(saved.categoryId,'groceries')
+ assert.equal(saved.isCategorizable,1)
+ db.exec(metadataMigration)
+ await importOne(2,{})
+ await importOne(1,{category:null,tags:[],amount:-999})
+ await importOne(2,{category:null})
+ await importOne(3,{accountId:'second',category:null,tags:[]})
+ assert.deepEqual(state(),saved)
+ await importOne(3,{categoryId:'unmapped-leaf',tags:[],isCategorizable:false})
+ assert.deepEqual({...state()},{category:null,categoryId:'unmapped-leaf',parentCategoryId:null,tags:'[]',isCategorizable:0,amount:-301})
+ await importOne(4,initial)
+ await importOne(5,{category:'Transport'})
+ assert.equal(state().categoryId,null)
+ assert.equal(state().parentCategoryId,null)
+ await importOne(6,initial)
+ await importOne(7,{category:null})
+ assert.equal(state().category,null)
+ assert.equal(state().categoryId,null)
+ assert.equal(state().parentCategoryId,null)
+ assert.deepEqual(JSON.parse(state().tags),initial.tags)
+ for(const patch of [{tags:['a','a']},{tags:[' ']},{tags:[1]},{tags:null},{tags:['Bearer private']},{isCategorizable:'false'},{categoryId:'bad id'},{category:null,categoryId:'food'},{parentCategoryId:'food'}])
+  assert((await importOne(8,patch)).isError)
+ assert.equal(db.prepare("SELECT count(*) n FROM entries WHERE id='historic'").get().n,1)
+ assert.equal(db.prepare("SELECT count(*) n FROM entries WHERE owner='test' AND id='test1'").get().n,1)
+ assert.match(await monthHome('JOINT','2020-01'),/Uncategorised/)
+ assert(!(await (await call('/live/transactions','other')).text()).includes('unmapped-leaf'))
+ console.log('Historical category edits, tag clearing, pagination, stale guards and legacy omissions passed')
+}
+
+{
+ const month='2020-03',category='Restaurants And Cafes',categoryId='restaurants-and-cafes'
+ const probe={...t,id:'label-check',status:'SETTLED',createdAt:'2020-03-02T00:00:00Z',settledAt:'2020-03-02T00:00:00Z'}
+ delete probe.category
+ assert.equal((await postLimit({category,month,amount:'10.00'})).status,303)
+ const edit=async(n,patch)=>assert.equal((await send([{...probe,asOf:'2026-05-'+String(n).padStart(2,'0')+'T00:00:00Z',...patch}])).isError,false)
+ const usage=async expected=>{
+  for(const html of [await monthHome('JOINT',month),await budgetPage('JOINT',month)])
+   assert(html.includes('$'+expected+' of $10.00'),html.match(/\$[\d.]+ of \$10.00/)?.[0])
+ }
+ const current=()=>db.prepare("SELECT category,categoryId,tags FROM entries JOIN entry_metadata USING(owner,id) WHERE owner='test' AND id='label-check'").get()
+ await edit(1,{category,categoryId})
+ await usage('3.01')
+ await edit(2,{categoryId,tags:['Lunch']})
+ await usage('3.01')
+ assert.equal(current().category,category)
+ assert.equal(current().tags,'["Lunch"]')
+ await edit(3,{tags:[]})
+ await edit(4,{})
+ await usage('3.01')
+ await edit(5,{categoryId:'transport',category:'Transport'})
+ await usage('0.00')
+ assert.equal(current().category,'Transport')
+ await edit(6,{categoryId:'new-unknown'})
+ assert.equal(current().category,null)
+ assert.equal(current().categoryId,'new-unknown')
+ await edit(7,{category,categoryId})
+ await edit(6,{categoryId:'stale'})
+ await usage('3.01')
+ await edit(8,{category:null})
+ assert.equal(current().categoryId,null)
+ assert.equal(current().category,null)
+ await usage('0.00')
+ assert.deepEqual({...db.prepare("SELECT count(*) n,sum(amount) cents FROM entries WHERE owner='test' AND id='label-check'").get()},{n:1,cents:-301})
+ assert.equal(db.prepare("SELECT cents FROM budgets WHERE owner='test' AND month=? AND category=?").get(month,category).cents,1000)
+ console.log('Same ID label preservation, tag edits, budget usage and clear passed')
 }
