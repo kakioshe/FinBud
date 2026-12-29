@@ -559,3 +559,98 @@ console.log('Targets: empty, mixed, inline set/edit, refresh, December to Januar
  assert.equal(db.prepare("SELECT cents FROM budgets WHERE owner='test' AND month=? AND category=?").get(month,category).cents,1000)
  console.log('Same ID label preservation, tag edits, budget usage and clear passed')
 }
+
+{
+ const month='2020-04',createdAt='2020-04-02T00:00:00Z'
+ const base={...t,status:'SETTLED',createdAt,settledAt:createdAt,categoryId:'tv-and-music'}
+ delete base.category
+ const update=async(n,...edits)=>assert.equal((await send(edits.map(edit=>({...base,asOf:'2026-06-0'+n+'T00:00:00Z',...edit})))).isError,false)
+ assert.equal((await postLimit({month,category:'TV And Music'})).status,303)
+ await update(1,{id:'catalog-a'},{id:'catalog-b',category:'Old label',parentCategoryId:'home'},
+  {id:'catalog-c',categoryId:'unknown-leaf',category:'Local legacy'},
+  {id:'catalog-d',categoryId:null},{id:'catalog-e',amount:400})
+ const checkUsage=async used=>{
+  for(const html of [await budgetPage('JOINT',month),await monthHome('JOINT',month)]){
+   assert(html.includes('$12.04'))
+   assert(html.includes('$'+used+' of $10.00'))
+   assert(html.includes('TV, Music &amp; Streaming'))
+   assert(html.includes('title="Good Life"'))
+   assert(html.includes('Local Legacy'))
+   assert(html.includes('Uncategorised'))
+  }
+ }
+ await checkUsage('6.02')
+ assert((await budgetPage('JOINT',month)).includes('value="TV And Music"'))
+ assert(!(await monthHome('INDIVIDUAL',month)).includes('$12.04'))
+ await update(2,{id:'catalog-a',tags:['Test']},{id:'catalog-b',categoryId:'fuel'})
+ await checkUsage('3.01')
+ await update(3,{id:'catalog-b',categoryId:null})
+ await checkUsage('3.01')
+ assert(!(await budgetPage('JOINT',month)).includes('title="Transport"'))
+ console.log('Up catalogue: hierarchy, ID-only, legacy edit key, unknown, changes, clear and totals passed')
+}
+
+{
+ const month='2020-04', scope='JOINT'
+ const set=async(category,amount)=>assert.equal((await postLimit({month,category,amount})).status,303)
+ const views=async()=>[await monthHome(scope,month),await budgetPage(scope,month),await (await call('/live/insights?month='+month+'&scope='+scope,'test')).text()]
+ await set('Good Life','80.00')
+ for(const html of await views()){
+  assert(html.includes('Parent excluded')&&html.includes('$80.00')&&html.includes('$12.04'))
+  assert(!html.includes('$90.00'))
+ }
+ assert((await monthHome(scope,month)).includes('$3.01 of $10.00'))
+ await set('TV, Music & Streaming','28.45')
+ for(const html of await views()){
+  assert(html.includes('Conflicting limits excluded')&&html.includes('$28.45')&&html.includes('$10.00'))
+  assert(html.includes('$12.04')&&!html.includes('$3.01 of'))
+ }
+ const page=await budgetPage(scope,month)
+ for(const label of ['TV And Music','TV, Music &amp; Streaming','Good Life'])assert(page.includes('Edit target for '+label))
+ assert(!(await monthHome('INDIVIDUAL',month)).includes('Overlapping limits'))
+ assert.deepEqual(db.prepare("SELECT cents FROM budgets WHERE owner='test' AND scope=? AND month=? ORDER BY cents").all(scope,month).map(r=>r.cents),[1000,2845,8000])
+ await set('TV, Music & Streaming','10.00')
+ const home=await monthHome(scope,month)
+ assert(home.includes('Matching limits counted once')&&home.includes('$3.01 of $10.00'))
+ console.log('Overlapping limits: preserved originals, conflict, edit, scope, parent exclusion and totals passed')
+}
+
+{
+ const month='2020-08', createdAt='2020-08-10T01:00:00Z'
+ const meal={...t,createdAt,settledAt:createdAt,status:'SETTLED',category:'Restaurants And Cafes',categoryId:'restaurants-and-cafes'}
+ const credit={...meal,amount:2000,isCategorizable:true}
+ const page=[
+  {...meal,id:'meal',amount:-6000},
+  {...credit,id:'meal-share',description:'Dinner'},
+  {...meal,id:'meal-refund',amount:500,description:'Refund: order'},
+  {...credit,id:'own',transferAccountId:'saver'},
+  {...credit,id:'pay',description:'Salary'},
+  {...credit,id:'unclear',isCategorizable:null,tags:[]},
+  {...credit,id:'internal-credit',description:'Internal transfer'},
+  {...credit,id:'saver-credit',accountId:'saver'},
+  {...credit,id:'unknown-credit',categoryId:'unknown-category',category:'Unknown'},
+  {...credit,id:'other-leaf',categoryId:'fuel',category:'Fuel'},
+  {...credit,id:'tagged-income',tags:['Payroll']},
+  {...credit,id:'pending-share',status:'HELD',settledAt:null},
+  {...credit,id:'no-category',category:null,categoryId:null},
+  {...credit,id:'blocked-credit',isCategorizable:false},
+  {...credit,id:'personal-share',accountId:'second'},
+  {...credit,id:'next-period',createdAt:'2020-08-31T14:00:00Z',settledAt:'2020-08-31T14:00:00Z'},
+  {...meal,id:'unassigned',category:null,categoryId:null,amount:-700}
+ ]
+ assert.equal((await postLimit({month,category:'Restaurants And Cafes',amount:'50.00'})).status,303)
+ for(let i=0;i<2;i++)assert.equal((await send(page)).isError,false)
+ const screens=async()=>[await monthHome('JOINT',month),await budgetPage('JOINT',month),await (await call('/live/insights?scope=JOINT&month='+month,'test')).text()]
+ const views=await screens()
+ for(const html of views){
+  assert(html.includes('<strong>$42.00</strong>'))
+  assert(html.includes('Restaurants &amp; Cafes')&&html.includes('$35.00')&&html.includes('$15.00 left'))
+  assert(html.includes('Gross $67.00 · Categorized credits applied $25.00'))
+ }
+ assert(views[1].includes('title="Good Life"'))
+ assert(views[2].includes('Other credits · $180.00'))
+ for(const html of [await monthHome('INDIVIDUAL',month),await monthHome('JOINT','2020-09')])assert(html.includes('<strong>$0.00</strong>')&&!html.includes('Categorized credits applied'))
+ assert.equal((await send([{...credit,id:'excess',amount:4000}])).isError,false)
+ for(const html of await screens())assert(html.includes('<strong>$7.00</strong>')&&html.includes('Categorized credits applied $60.00'))
+ console.log('Net spending: category-only meal, explicit refund, exclusions, scope, Brisbane boundary, replay, cap and all three views passed')
+}

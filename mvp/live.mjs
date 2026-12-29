@@ -1,3 +1,119 @@
+// Public Up categories snapshot. Parent nodes describe hierarchy only.
+const upCatalogue=new Map(), upAliases=new Map()
+const upKey=s=>s.toLowerCase().replace(/&/g,' and ').replace(/[-_ ,]+/g,' ').trim()
+for(const group of `good-life:Good Life
+games-and-software:Apps, Games & Software
+booze:Booze
+events-and-gigs:Events & Gigs
+holidays-and-travel:Holidays & Travel
+lottery-and-gambling:Lottery & Gambling
+pubs-and-bars:Pubs & Bars
+restaurants-and-cafes:Restaurants & Cafes
+takeaway:Takeaway
+tobacco-and-vaping:Tobacco & Vaping
+tv-and-music:TV, Music & Streaming
+adult:Adult
+
+transport:Transport
+car-insurance-and-maintenance:Car Insurance, Rego & Maintenance
+cycling:Cycling
+fuel:Fuel
+parking:Parking
+public-transport:Public Transport
+car-repayments:Repayments
+taxis-and-share-cars:Taxis & Share Cars
+toll-roads:Tolls
+
+home:Home
+groceries:Groceries
+homeware-and-appliances:Homeware & Appliances
+internet:Internet
+home-maintenance-and-improvements:Maintenance & Improvements
+pets:Pets
+rent-and-mortgage:Rent & Mortgage
+utilities:Utilities
+
+personal:Personal
+family:Children & Family
+clothing-and-accessories:Clothing & Accessories
+education-and-student-loans:Education & Student Loans
+fitness-and-wellbeing:Fitness & Wellbeing
+hobbies:Hobbies
+gifts-and-charity:Gifts & Charity
+hair-and-beauty:Hair & Beauty
+health-and-medical:Health & Medical
+investments:Investments
+life-admin:Life Admin
+mobile-phone:Mobile Phone
+news-magazines-and-books:News, Magazines & Books
+technology:Technology`.split('\n\n')){
+ const [root,...children]=group.split('\n')
+ const [parent,name]=root.split(':')
+ upCatalogue.set(parent,{id:parent,name,parent:null})
+ for(const child of children){
+  const [id,name]=child.split(':')
+  const leaf={id,name,parent}
+  upCatalogue.set(id,leaf)
+  for(const alias of [id,name])upAliases.set(upKey(alias),leaf)
+ }
+}
+function upLeaf(id,label){
+ const node=id?upCatalogue.get(id):upAliases.get(upKey(label||''))
+ return node?.parent?node:null
+}
+// Category-level offset only. No inference about payer or purchase identity.
+function eligibleCredit(g,leaf){
+ if(!g.credits||!leaf||g.sourceType!=='TRANSACTIONAL'||g.isCategorizable===0)return false
+ const tags=JSON.parse(g.creditTags||'[]').map(t=>t.trim().toLowerCase())
+ const description=g.creditText.trim().toLowerCase()
+ if(/\b(salary|payroll|wages?|income|dividends?|interest|pension|bonus|own transfer|internal transfer|own account|internal|saver|savings transfer|pay cheque|paycheck|pay day|payday|centrelink|commission)\b/.test([description,...tags].join(' ')))return false
+ if(g.isCategorizable===1)return true
+ // Older snapshots can lack the flag. Require explicit evidence in that case.
+ return tags.some(t=>['refund','reimbursement','reimbursed','split bill','bill split','payback'].includes(t))||
+  /^(refund|reimbursement|reimbursed|split bill|bill split)(?:$|[ :\-])/.test(description)
+}
+function budgetGroups(groups,targets){
+ const merged=new Map(), byKey=new Map()
+ // An old display label can identify a leaf only when its mapping is unique.
+ const legacy=new Map()
+ for(const g of groups){
+  if(!g.label||g.isCategorizable===0)continue
+  const k=g.label.toLowerCase(),id=upLeaf(g.categoryId,g.label)?.id||k
+  if(!upCatalogue.has(k)&&!upLeaf(null,k))legacy.set(k,legacy.has(k)&&legacy.get(k)!==id?k:id)
+ }
+ const plans=[],notices=[],buckets=new Map(),parents=new Set()
+ const rootKey=k=>[...upCatalogue.values()].find(n=>!n.parent&&upKey(n.name)===upKey(k))?.id
+ for(const p of targets){
+  const k=p.category.toLowerCase()
+  const key=rootKey(k)||upLeaf(null,k)?.id||legacy.get(k)||k
+  if(!buckets.has(key))buckets.set(key,[])
+  buckets.get(key).push(p)
+  const parent=upCatalogue.get(key)?.parent
+  if(parent)parents.add(parent)
+ }
+ // Specific limits take precedence even while conflicting aliases are unresolved.
+ for(const [key,limits] of buckets){
+  const overlap=parents.has(key), conflict=limits.some(p=>p.cents!==limits[0].cents)
+  if(overlap||limits.length>1)notices.push({limits,reason:overlap?'Parent excluded · child limits take priority':conflict?'Conflicting limits excluded · set matching amounts':'Matching limits counted once'})
+  if(!overlap&&!conflict){byKey.set(key,limits[0]);plans.push(limits[0])}
+ }
+ for(const g of groups){
+  const leaf=g.isCategorizable===0?null:upLeaf(g.categoryId,g.label)
+  const label=g.isCategorizable===0?'Uncategorised':leaf?.name||g.label||g.categoryId||'Uncategorised'
+  const key=leaf?.id||rootKey(label)||label.toLowerCase()
+  if(!merged.has(key))merged.set(key,{label,leaf,listed:buckets.has(key),plan:byKey.get(key),spent:0,purchases:0,held:0,credits:0,offset:0})
+  const row=merged.get(key)
+  if(eligibleCredit(g,leaf))row.offset+=g.credits
+  for(const k of ['spent','purchases','held','credits'])row[k]+=g[k]
+ }
+ // Cap each category independently. Excess stays in other credits.
+ for(const row of merged.values()){
+  row.offset=Math.min(row.spent,row.offset)
+  row.spent-=row.offset
+  row.credits-=row.offset
+ }
+ return {plans,notices,rows:[...merged.values()].sort((a,b)=>b.spent-a.spent)}
+}
 const categoryPath=category=>
    /grocer|supermarket/.test(category)?destinations[3][2]:
    /food|takeaway|restaurant|cafe|coffee|dining/.test(category)?destinations[5][2]:
@@ -100,7 +216,7 @@ async function live(db,user,path,q,nonce){
  }else if(!activity){
  body=await budgetView(db,user,q,false,true)
  }else{
- const {results}=await db.prepare(`SELECT e.description,e.amount,e.category,e.status,e.createdAt,e.transferAccountId IS NOT NULL AS linked,a.name AS source,a.ownership,b.name AS other FROM entries e JOIN accounts a ON a.owner=e.owner AND a.id=e.accountId LEFT JOIN accounts b ON b.owner=e.owner AND b.id=e.transferAccountId WHERE e.owner=? ORDER BY e.createdAt DESC,e.id LIMIT 200`).bind(user).all()
+ const {results}=await db.prepare(`SELECT e.description,e.amount,e.category,m.categoryId,m.isCategorizable,e.status,e.createdAt,e.transferAccountId IS NOT NULL AS linked,a.name AS source,a.ownership,b.name AS other FROM entries e JOIN accounts a ON a.owner=e.owner AND a.id=e.accountId LEFT JOIN entry_metadata m ON m.owner=e.owner AND m.id=e.id LEFT JOIN accounts b ON b.owner=e.owner AND b.id=e.transferAccountId WHERE e.owner=? ORDER BY e.createdAt DESC,e.id LIMIT 200`).bind(user).all()
  const today=Date.now(),groups=new Map()
  const clock=new Intl.DateTimeFormat('en-AU',{timeZone:'Australia/Brisbane',hour:'numeric',minute:'2-digit'})
  for(const t of results){
@@ -110,16 +226,17 @@ async function live(db,user,path,q,nonce){
  }
  const formatEntry=t=>{
   const title=t.linked?'Transfer '+(t.amount<0?'to ':'from ')+(t.other||'linked account'):t.description.trim()
-  const category=(t.category||'').trim().replace(/[-_]+/g,' ').replace(/ +/g,' ').toLowerCase()
+  const leaf=t.isCategorizable===0?null:upLeaf(t.categoryId,t.category)
+  const category=(t.isCategorizable===0?'':leaf?.name||t.category||t.categoryId||'').trim().replace(/[-_]+/g,' ').replace(/ +/g,' ').toLowerCase()
   const income=!t.linked&&t.amount>0&&['income','salary','wages','salary and wages','pay','payroll'].includes(category)
-  const label=t.linked?'Internal transfer':income?'Income':category?category[0].toUpperCase()+category.slice(1):'Uncategorised'
+  const label=t.linked?'Internal transfer':income?'Income':leaf?leaf.name:category?category[0].toUpperCase()+category.slice(1):'Uncategorised'
   const owner=t.ownership==='JOINT'?'Joint · 2Up':'Personal'
   const path=t.linked?primary[1][2]:income?'M12 3V16M6 10L12 16L18 10M4 20H20':
    categoryPath(category)
   const marker=t.amount>0&&!t.linked&&!income?'Credit':''
   const icon='<span class=categoryIcon aria-hidden="true">'+glyph(path,1.8)+'</span>'
   const meta=owner+' · '+esc(t.source)
-  const search=esc([t.description,t.category,t.source,t.other].filter(Boolean).join(' ')).replaceAll('"','&quot;')
+  const search=esc([t.description,label,t.category,t.source,t.other].filter(Boolean).join(' ')).replaceAll('"','&quot;')
   return '<div class=row data-search="'+search+'" data-owner="'+(t.ownership==='JOINT'?'JOINT':'INDIVIDUAL')+'" data-kind="'+(t.status==='HELD'?'HELD':'SETTLED')+(t.linked?' transfer':'')+'">'+icon+'<div class=merchant><b>'+esc(title)+'</b><small class=category>'+esc(t.linked?label:label.replace(/\b[a-z]/g,c=>c.toUpperCase()))+'</small><small>'+meta+'</small></div><div class=right><b class="'+(t.linked?'purple':t.amount>0?'green':'')+'">'+(t.amount>0?'+':'')+cash(t.amount)+'</b><small>'+clock.format(new Date(t.createdAt))+'</small>'+(marker?'<small>'+marker+'</small>':'')+(t.status==='HELD'?'<small class=hold>Pending</small>':'')+'</div></div>'
  }
  const options=['INDIVIDUAL','JOINT'].filter(k=>results.some(r=>r.ownership===k)).map(k=>'<option value="'+k+'">'+(k==='JOINT'?'Joint · 2Up':'Personal')+'</option>').join('')
@@ -480,19 +597,32 @@ async function budgetView(db,user,q,review,overview=false){
  const {results:groups}=await db.prepare('SELECT DISTINCT ownership FROM accounts WHERE owner=? ORDER BY ownership').bind(user).all()
  if(!groups.length)return ''
  const scope=groups.find(g=>g.ownership===q.get('scope'))?.ownership||groups[0].ownership
- const {results:plans}=await db.prepare('SELECT category,cents FROM budgets WHERE owner=? AND month=? AND scope=? ORDER BY category').bind(user,month,scope).all()
- const {results:rows}=await db.prepare(`SELECT coalesce(nullif(trim(e.category),''),'Uncategorised') COLLATE NOCASE AS label,
+ const {results:targets}=await db.prepare('SELECT category,cents FROM budgets WHERE owner=? AND month=? AND scope=? ORDER BY category').bind(user,month,scope).all()
+ const {results:raw}=await db.prepare(`SELECT a.type AS sourceType,m.categoryId,m.isCategorizable,nullif(trim(e.category),'') COLLATE NOCASE AS label,
+ CASE WHEN e.amount>0 AND e.transferAccountId IS NULL AND e.status='SETTLED' THEN e.description END AS creditText,
+ CASE WHEN e.amount>0 AND e.transferAccountId IS NULL AND e.status='SETTLED' THEN m.tags END AS creditTags,
  min(e.createdAt) AS first,max(e.createdAt) AS last,
  sum(CASE WHEN e.amount<0 AND e.transferAccountId IS NULL AND e.status='SETTLED' THEN -e.amount ELSE 0 END) AS spent,
  count(CASE WHEN e.amount<0 AND e.transferAccountId IS NULL AND e.status='SETTLED' THEN 1 END) AS purchases,
  sum(CASE WHEN e.amount<0 AND e.transferAccountId IS NULL AND e.status='HELD' THEN -e.amount ELSE 0 END) AS held,
  sum(CASE WHEN e.amount>0 AND e.transferAccountId IS NULL AND e.status='SETTLED' THEN e.amount ELSE 0 END) AS credits
  FROM entries e JOIN accounts a ON a.owner=e.owner AND a.id=e.accountId
- WHERE e.owner=? AND a.ownership=? AND strftime('%Y-%m',e.createdAt,'+10 hours')=? GROUP BY label ORDER BY spent DESC`).bind(user,scope,month).all()
- const coverage=rows.length?'Partial imports · '+local(rows.map(r=>r.first).sort()[0])+' – '+local(rows.map(r=>r.last).sort().at(-1)):'No imported activity this month'
+ LEFT JOIN entry_metadata m ON m.owner=e.owner AND m.id=e.id
+ WHERE e.owner=? AND a.ownership=? AND strftime('%Y-%m',e.createdAt,'+10 hours')=? GROUP BY sourceType,label,m.categoryId,m.isCategorizable,creditText,creditTags ORDER BY spent DESC`).bind(user,scope,month).all()
+ const {plans,notices,rows}=budgetGroups(raw,targets)
+ const applied=rows.reduce((sum,r)=>sum+r.offset,0)
+ const gross=rows.reduce((sum,r)=>sum+r.spent,applied)
+ const adjustment=applied?'<small>Gross '+cash(gross)+' · Categorized credits applied '+cash(applied)+'</small>':''
+ const method='Settled external category credits reduce spending up to that category’s debits for this month and account group. Linked transfers and identified income are excluded.'
+ const coverage=rows.length?'Partial imports · '+local(raw.map(r=>r.first).sort()[0])+' – '+local(raw.map(r=>r.last).sort().at(-1)):'No imported activity this month'
  const field=(name,value)=>'<input type=hidden name="'+name+'" value="'+esc(value).replaceAll('"','&quot;')+'">'
  const editor=(p,label=p?.category)=>'<details class=target><summary aria-label="'+(p?'Edit target for ':label?'Set target for ':'Add category')+esc(label||'').replaceAll('"','&quot;')+'">'+(p?'Edit target':label?'Set target':'+ Add category')+'</summary><form method=post autocomplete=off action="/live/budgets">'+field('month',month)+field('scope',scope)+(label?field('category',label):'<label>Category<input required maxlength=96 name=category list=categories></label>')+'<label>Monthly target · AUD<input required inputmode=decimal name=amount type=number min=0.01 max=99999999.99 step=0.01 value="'+(p?(p.cents/100).toFixed(2):'')+'"></label><small>'+scopes[scope]+' · '+month+'</small><button type=submit>Save</button><button type=reset>Cancel</button></form></details>'
  let html='<section class=limits '+(overview?'data-home':review?'':'data-budget')+'><form><input type=month required aria-label="Month" name=month value="'+month+'"><select aria-label="Account group" name=scope>'+groups.map(g=>'<option value="'+g.ownership+'" '+(scope===g.ownership?'selected':'')+'>'+scopes[g.ownership]+'</option>').join('')+'</select><button>View</button></form>'
+ if(notices.length){
+  html+='<details class=copy open><summary>Overlapping limits</summary>'+notices.map(({limits,reason})=>
+   '<small>'+reason+'</small>'+limits.map(p=>'<div class=pot><div class=split><span>'+esc(p.category)+'</span><b>'+cash(p.cents)+'</b></div>'+
+   (overview||review?'':editor(p))+'</div>').join('')).join('')+'</details>'
+ }
  if(review){
   html+='<small>'+coverage+' · Brisbane</small></section>'
   if(!rows.length)return html
@@ -504,16 +634,15 @@ async function budgetView(db,user,q,review,overview=false){
    GROUP BY e.description COLLATE NOCASE ORDER BY spent DESC,label LIMIT 5`).bind(user,scope,month).all()
   const list=(heading,items)=>items.length?'<h2>'+heading+'</h2><section>'+items.map(r=>'<div class="split pot"><span>'+esc(r.label)+'</span><b>'+esc(r.value??cash(r.spent))+'</b></div>').join('')+'</section>':''
   const variance=plans.map(p=>{
-   const diff=p.cents-(rows.find(r=>r.label.toLowerCase()===p.category.toLowerCase())?.spent||0)
+   const diff=p.cents-(rows.find(r=>r.plan===p)?.spent||0)
    return {diff,category:p.category,label:p.category+' · '+cash(p.cents)+' limit',value:diff===0?'At limit':cash(Math.abs(diff))+(diff<0?' over':' left')}
   })
-  return html+'<article><small>Settled outflow · AUD</small><strong>'+total('spent')+'</strong><div>Pending debits · '+total('held')+'</div><div>Settled credits · '+total('credits')+'</div></article><small>Linked transfers excluded. Credits may include refunds.</small>'+
-   await reviewIdeas(db,user,scope,month,rows,variance)+list('Spending by category',rows.filter(r=>r.spent))+list('Monthly limits',variance)+list('Top descriptions',top)
+  return html+'<article><small>'+(applied?'Net spending':'Settled outflow')+' · AUD</small><strong>'+total('spent')+'</strong><div>Pending debits · '+total('held')+'</div><div>'+(applied?'Other credits':'Settled credits')+' · '+total('credits')+'</div>'+adjustment+'</article><small>'+method+'</small>'+
+   await reviewIdeas(db,user,scope,month,rows,variance)+list('Spending by category',rows.filter(r=>r.spent||r.offset))+list('Monthly limits',variance)+list('Top descriptions · gross debits',top)
  }
- const spend=rows.filter(r=>r.spent||r.held)
- const match=(a,b)=>a.toLowerCase()===b.toLowerCase()
- const items=spend.map(r=>({...r,plan:plans.find(p=>match(p.category,r.label))}))
- for(const plan of plans)if(!items.some(r=>r.plan===plan))items.push({label:plan.category,spent:0,held:0,plan})
+ const spend=rows.filter(r=>r.spent||r.held||r.offset)
+ const items=[...spend]
+ for(const plan of plans)if(!items.some(r=>r.plan===plan))items.push({leaf:upLeaf(null,plan.category),label:plan.category,spent:0,held:0,plan})
  const total=items.reduce((n,r)=>n+r.spent,0)
  const held=items.reduce((n,r)=>n+r.held,0)
  const limit=plans.reduce((n,p)=>n+p.cents,0)
@@ -522,13 +651,14 @@ async function budgetView(db,user,q,review,overview=false){
  const bar=(n,max)=>'<progress aria-label="Limit used" max="'+max+'" value="'+Math.min(n,max)+'"></progress>'
  const target='/live/budgets?month='+month+'&amp;scope='+scope
 
- html+='<div class=monthTotal><details><summary aria-label="About monthly spending">ⓘ</summary><p>'+coverage+' · Brisbane. Settled AUD debits only. Transfers, credits and pending charges are excluded. Remaining amounts cover categories with limits.</p></details>'
+ html+='<div class=monthTotal><details><summary aria-label="About monthly spending">ⓘ</summary><p>'+coverage+' · Brisbane. Settled AUD debits. '+method+' Remaining amounts cover categories with limits.</p></details>'
  if(overview&&limit&&rows.length&&used/limit<10&&cash(total).length<11)html+='<div aria-hidden="true" class="dial'+(used>limit?' excess':'')+'" style="--used:'+Math.min(100,100*used/limit)+'%"><b>'+Math.floor(used/limit*100)+'%</b></div>'
- html+=rows.length?'<small>Spent · <span>Partial imports</span></small><strong>'+cash(total)+'</strong>':'<b>No imported activity this month</b>'
+ html+=rows.length?'<small>'+(applied?'Net spent':'Spent')+' · <span>Partial imports</span></small><strong>'+cash(total)+'</strong>':'<b>No imported activity this month</b>'
+ html+=adjustment
  if(held)html+='<small>'+cash(held)+' pending</small>'
  if(limit&&rows.length)html+='<div class=split><b>'+left(limit-used)+'</b><span>'+cash(used)+' of '+cash(limit)+'</span></div>'+bar(used,limit)+(total>used?'<small>'+cash(total-used)+' without limits</small>':'')
  else if(limit)html+='<small>'+cash(limit)+' planned</small>'
- else html+='<small>No limits set</small>'
+ else html+=notices.length?'<small>No active limits</small>':'<small>No limits set</small>'
  html+='</div>'
  if(overview)html+='<a class=budgetLink href="'+target+'">'+(limit?'View budget':'Set a budget')+' →</a>'
  else{
@@ -542,12 +672,13 @@ async function budgetView(db,user,q,review,overview=false){
  else if(rows.length)html+='<small>No imported expenses</small>'
  for(const r of overview?items.slice(0,4):items){
   const p=r.plan
-  const display=r.label.replace(/[-_]+/g,' ').replace(/\S+/g,w=>w[0].toUpperCase()+w.slice(1).toLowerCase())
-  const badge='<span class=emblem>'+glyph(categoryPath(display.toLowerCase()),1.8)+'</span>'
+  const display=r.leaf?.name||r.label.replace(/[-_]+/g,' ').replace(/\S+/g,w=>w[0].toUpperCase()+w.slice(1).toLowerCase())
+  const badge='<span class=emblem'+(r.leaf?' title="'+esc(upCatalogue.get(r.leaf.parent).name)+'"':'')+'>'+glyph(categoryPath(display.toLowerCase()),1.8)+'</span>'
   html+='<div class=pot '+(p&&r.spent>p.cents?'data-over':'')+'>'+badge+'<div class=split><b>'+esc(display)+'</b><b>'+(rows.length?cash(r.spent):'—')+'</b></div>'
   if(p)html+=(rows.length?bar(r.spent,p.cents)+'<small>'+left(p.cents-r.spent):'<small>Awaiting activity')+(r.held?' · '+cash(r.held)+' pending':'')+' · '+cash(p.cents)+' limit</small>'
   else if(r.held)html+='<small>'+cash(r.held)+' pending</small>'
-  if(!overview)html+=editor(p,r.label)
+  if(r.offset)html+='<small>'+cash(r.offset)+' deducted</small>'
+  if(!overview&&!(!p&&r.listed)&&!notices.some(n=>n.limits.includes(p)))html+=editor(p,p?.category??r.label)
   html+='</div>'
  }
  return html+'</section>'
