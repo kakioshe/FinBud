@@ -654,3 +654,40 @@ console.log('Targets: empty, mixed, inline set/edit, refresh, December to Januar
  for(const html of await screens())assert(html.includes('<strong>$7.00</strong>')&&html.includes('Categorized credits applied $60.00'))
  console.log('Net spending: category-only meal, explicit refund, exclusions, scope, Brisbane boundary, replay, cap and all three views passed')
 }
+
+{
+ const ddl=readFileSync('drizzle/0010_grocery_edits.sql','utf8')
+ const user='edit-fixture',scope='personal'
+ await postItem({...baseItem,name:'Test food'},user)
+ await planPost(meal,user)
+ await planPost(stockRow,user)
+ db.exec(ddl);db.exec(ddl)
+ const tool=async(name,args,actor=user)=>(await (await call('/mcp',actor,{jsonrpc:'2.0',id:17,method:'tools/call',params:{name,arguments:args}})).json()).result
+ const data=r=>JSON.parse(r.content[0].text)
+ const list=async(actor=user)=>data(await tool('list_grocery_items',{scope,afterId:null},actor)).items
+ const edit={scope,id:'line1',quantityMilli:1500,estimatedUnitCents:452,store:'Fixture',source:'Quote',pricedOn:'2026-05-01',purchased:true}
+ const prep=(patch={})=>tool('prepare_grocery_edit',{...edit,...patch})
+ const apply=(proposal,patch={},actor=user)=>tool('apply_grocery_edit',{proposal,scope,confirmed:true,...patch},actor)
+ assert.equal((await list())[0].estimatedUnitCents,301)
+ assert.deepEqual(await list('other-edit'),[])
+ for(const patch of [{quantityMilli:0},{estimatedUnitCents:-1},{pricedOn:'2026-02-30'},{scope:'shared'},{paid:true}])assert((await prep(patch)).isError)
+ const stale=data(await prep())
+ assert.equal(stale.before.purchased,false)
+ assert.equal((await list())[0].purchased,false)
+ await postItem({...baseItem,name:'Test food',action:'edit',quantity:'1'},user)
+ assert((await apply(stale.proposal)).isError)
+ const expired=data(await prep())
+ db.prepare('UPDATE grocery_edits SET expires=0 WHERE owner=?').run(user)
+ assert((await apply(expired.proposal)).isError)
+ const {proposal,after}=data(await prep())
+ assert((await apply(proposal,{confirmed:false})).isError)
+ assert((await apply(proposal,{scope:'shared'})).isError)
+ assert((await apply(proposal,{},'other-edit')).isError)
+ const attempts=await Promise.all([apply(proposal),apply(proposal)])
+ assert.equal(attempts.filter(r=>!r.isError).length,1)
+ assert.deepEqual(await list(),[{id:edit.id,...after}])
+ assert.match(await groceries(scope,user),/Checked off.*Fixture.*Quote/s)
+ assert.equal(db.prepare('SELECT quantity FROM pantry WHERE owner=?').get(user).quantity,1000)
+ assert.match(await planText(user),/Already covered.*2\.5 kg.*Purchased/s)
+ console.log('Grocery MCP: scoped read, stale, expiry, confirmation, repeat purchase, estimate and pantry coverage passed')
+}
