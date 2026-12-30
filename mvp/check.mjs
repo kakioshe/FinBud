@@ -759,3 +759,22 @@ console.log('Targets: empty, mixed, inline set/edit, refresh, December to Januar
  assert.equal(db.prepare('SELECT quantity FROM pantry WHERE owner=? AND scope=? AND unit=?').get(user,'personal','kg').quantity,1250)
  console.log('Grocery stock: normalized names, distinct units, scope, owner, subtotal and check-off passed')
 }
+
+{
+ const user='store-fixture',view=()=>groceries('personal',user)
+ const save=async patch=>assert.equal((await postItem({...baseItem,...patch},user)).status,303)
+ await save({store:'Shop & One',price:''})
+ assert.match(await view(),/Still to buy<\/small><strong>Unpriced/)
+ await save({id:'other',store:'shop   & one',price:'0'})
+ await save({id:'third',store:'Market',price:''})
+ await save({id:'fourth'})
+ const breakdown=async()=> (await view()).split('Estimates by store</summary>')[1].split('</details>')[0]
+ assert.match(await breakdown(),/Market<\/b><b>Unpriced.*Shop &amp; One<\/b><b>\$0.00.*2 remaining · 1 unpriced.*No store selected.*\$4.52/s)
+ await save({action:'edit',store:'Market',quantity:'2',price:'3.12',source:'Fixture quote'})
+ const edited=await view()
+ assert.match(edited,/Still to buy.*\$10.76.*Market<\/b><b>\$6.24.*2 remaining · 1 unpriced.*Fixture quote/s)
+ await postItem(line,user)
+ assert.match(await breakdown(),/Market<\/b><b>Unpriced/)
+ assert(!(await groceries('shared',user)).includes('Estimates by store'))
+ console.log('Store estimates: edits, grouping, scope, rounding, missing and zero prices, check-off passed')
+}

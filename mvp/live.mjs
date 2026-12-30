@@ -748,7 +748,19 @@ async function groceryView(db,user,q){
  let html='<style>.shop form>details{width:100%}.shop input{display:block;width:100%}.shop .tick{display:inline-flex;margin:0}.shop .tick button{padding:0 12px}.shop small{overflow-wrap:anywhere}.shop .choice{padding:10px;border-radius:10px}.shop [aria-current=page]{background:#e4e2ff}</style><section class="limits shop"><div class=split>'+
  ['personal','shared'].map(k=>'<a class=choice href="?scope='+k+'" aria-current="'+(scope===k?'page':'false')+'">'+(k==='personal'?'Personal':'Shared')+'</a>').join('')+'</div><small>Private planning lists · Only you have access</small><a href="/live/meals?scope='+scope+'">Meals &amp; pantry →</a>'+editor(null)+'</section>'
  if(!items.length)return html+'<section class=empty>This list is empty.</section>'
- html+='<article><small>Estimated subtotal · Still to buy</small><strong>'+cash(open.reduce((n,i)=>n+cost(i),0))+'</strong><div>'+open.length+' remaining · '+open.filter(i=>i.price===null).length+' unpriced</div></article>'
+ const estimate=rows=>rows.length&&rows.every(i=>i.price===null)?'Unpriced':cash(rows.reduce((n,i)=>n+(i.price===null?0:cost(i)),0))
+ const counts=rows=>rows.length+' remaining · '+rows.filter(i=>i.price===null).length+' unpriced'
+ html+='<article><small>Estimated subtotal · Still to buy</small><strong>'+estimate(open)+'</strong><div>'+counts(open)+'</div></article>'
+ const stores=new Map()
+ for(const i of open){
+  const key=normal(i.store)
+  if(!stores.has(key))stores.set(key,[])
+  stores.get(key).push(i)
+ }
+ if(stores.size>1)html+='<details class="limits shop"><summary>Estimates by store</summary>'+
+  [...stores].sort(([a],[b])=>!a?1:!b?-1:a.localeCompare(b)).map(([key,rows])=>
+   '<div class=pot><div class=split><b>'+esc(key?rows[0].store:'No store selected')+'</b><b>'+estimate(rows)+'</b></div><small>'+counts(rows)+'</small></div>'
+  ).join('')+'</details>'
  for(const done of [0,1]){
   const rows=items.filter(i=>i.done===done)
   if(!rows.length)continue
