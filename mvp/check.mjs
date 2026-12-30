@@ -740,3 +740,22 @@ console.log('Targets: empty, mixed, inline set/edit, refresh, December to Januar
  assert.match(await groceries(scope,user),/Checked off/)
  console.log('Pantry MCP: migration replay, stock preservation, units, auth, expiry, stale, replay and checked purchase guard passed')
 }
+
+{
+ const user='inventory-fixture'
+ const view=()=>groceries('personal',user)
+ await postItem({...baseItem,name:'Test   food',unit:'KG'},user)
+ await planPost(stockRow,'unrelated-fixture')
+ await planPost({...stockRow,scope:'shared'},user)
+ assert(!(await view()).includes('class=onHand'))
+ await planPost({...stockRow,qty:'250',unit:'g'},user)
+ assert((await view()).includes('In pantry · 250 g · Different unit'))
+ await planPost({...stockRow,qty:'1.25'},user)
+ const html=await view()
+ assert(html.includes('In pantry · 250 g · 1.25 kg</small>'))
+ assert(html.includes('$4.52')&&html.includes('1.5 KG'))
+ await postItem(line,user)
+ assert(!(await view()).includes('class=onHand'))
+ assert.equal(db.prepare('SELECT quantity FROM pantry WHERE owner=? AND scope=? AND unit=?').get(user,'personal','kg').quantity,1250)
+ console.log('Grocery stock: normalized names, distinct units, scope, owner, subtotal and check-off passed')
+}

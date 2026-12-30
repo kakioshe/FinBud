@@ -348,6 +348,7 @@ async function live(db,user,path,q,nonce){
  #count:empty{display:none}
  .destination{font-weight:580;min-height:63px}.destination svg:first-child{width:34px;height:34px;padding:7px;background:#ebe9fd;border-radius:11px}
  @media(max-width:700px){nav a{min-height:60px;gap:3px}}
+ .shop .onHand{display:block;color:var(--accent);font-weight:600;overflow-wrap:anywhere;margin:4px 0}
  </style><header><b><img src="/nest-192.png?v=31" alt="" width=38 height=38>PocketNest</b><small>${latest?(Date.now()-Date.parse(latest)>86400000?'Stale · ':'')+'Synced '+stamp(latest)+' AEST':'Private'}</small></header>
  ${shellLinks(path)}
  <main>
@@ -717,6 +718,23 @@ async function groceryView(db,user,q){
  const scope=q.get('scope')==='shared'?'shared':'personal'
  const {results:items}=await db.prepare('SELECT * FROM groceries WHERE owner=? AND scope=? ORDER BY done,name COLLATE NOCASE,id').bind(user,scope).all()
  const open=items.filter(i=>!i.done)
+ // Checklist quantities are purchase intentions. Meal-generated rows already account for stock.
+ const stock=new Map()
+ if(open.length){
+  const {results}=await db.prepare('SELECT name,unit,quantity FROM pantry WHERE owner=? AND scope=? AND quantity>0 ORDER BY unit').bind(user,scope).all()
+  for(const row of results){
+   const key=normal(row.name)
+   if(!stock.has(key))stock.set(key,[])
+   stock.get(key).push(row)
+  }
+ }
+ const availability=i=>{
+  const rows=stock.get(normal(i.name))
+  if(i.done||!rows)return ''
+  const same=rows.find(r=>normal(r.unit)===normal(i.unit))
+  const amounts=rows.map(r=>r.quantity/1000+' '+r.unit).join(' · ')
+  return '<small class=onHand>In pantry · '+esc(amounts)+(same?'':' · Different unit')+'</small>'
+ }
  const cost=i=>Math.round(i.quantity*i.price/1000)
  const attr=x=>esc(x).replaceAll('"','&quot;')
  const form=(key,action)=>'<form method=post autocomplete=off action="/live/groceries"><input type=hidden name=scope value="'+scope+'"><input type=hidden name=id value="'+attr(key)+'"><input type=hidden name=action value="'+action+'">'
@@ -736,7 +754,7 @@ async function groceryView(db,user,q){
   if(!rows.length)continue
   html+='<h2>'+(done?'Checked off':'To buy')+'</h2><section class="limits shop">'+rows.map(i=>{
    const meta=[i.generated?'Meal plan':'',i.quantity/1000+' '+i.unit,i.price===null?'':cash(i.price)+' per '+i.unit,i.store,i.source,i.pricedOn].filter(Boolean).map(esc).join(' · ')
-   return '<div class=pot><div class=split><b>'+esc(i.name)+'</b><b>'+(i.price===null?'Unpriced':cash(cost(i)))+'</b></div><small>'+meta+'</small><div class=split>'+form(i.id,done?'restore':'check').replace('<form ','<form class=tick ')+'<button aria-label="'+(done?'Restore ':'Check off ')+attr(i.name)+'">'+(done?'Restore':'Check off')+'</button></form>'+editor(i)+'</div></div>'
+   return '<div class=pot><div class=split><b>'+esc(i.name)+'</b><b>'+(i.price===null?'Unpriced':cash(cost(i)))+'</b></div><small>'+meta+'</small>'+availability(i)+'<div class=split>'+form(i.id,done?'restore':'check').replace('<form ','<form class=tick ')+'<button aria-label="'+(done?'Restore ':'Check off ')+attr(i.name)+'">'+(done?'Restore':'Check off')+'</button></form>'+editor(i)+'</div></div>'
   }).join('')+'</section>'
  }
  return html
