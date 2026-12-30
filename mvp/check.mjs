@@ -778,3 +778,24 @@ console.log('Targets: empty, mixed, inline set/edit, refresh, December to Januar
  assert(!(await groceries('shared',user)).includes('Estimates by store'))
  console.log('Store estimates: edits, grouping, scope, rounding, missing and zero prices, check-off passed')
 }
+
+{
+ const user='coverage-fixture'
+ await planPost(meal,user)
+ await planPost(stockRow,user)
+ await planPost({...stockRow,qty:'500',unit:'g'},user)
+ await postItem({...baseItem,name:'Test food',quantity:'0.5'},user)
+ await postItem({...baseItem,id:'extra',name:'Test food',quantity:'0.25'},user)
+ await postItem({...line,id:'extra'},user)
+ const partial=await planText(user)
+ assert.match(partial,/No unit conversion.*test food · 2\.5 kg.*Add 0\.75 kg.*Pantry 1 kg · Checked off 0\.25 kg · Manual list 0\.5 kg/s)
+ assert(!(await planText(user,'shared')).includes('Add 0.75 kg'))
+ const count=()=>db.prepare('SELECT count(*) n FROM groceries WHERE owner=?').get(user).n
+ assert.equal(count(),2)
+ await planPost({action:'sync'},user)
+ assert((await planText(user)).includes('On meal list · 0.75 kg'))
+ await planPost({...stockRow,qty:'1.25'},user)
+ assert.match(await planText(user),/Update to 0\.5 kg.*Current meal list 0\.75 kg/s)
+ assert.equal(count(),3)
+ console.log('Meal coverage: partial, checked, listed, mixed units, scope, generated quantities and read-only preview passed')
+}
