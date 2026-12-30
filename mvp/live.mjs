@@ -348,7 +348,7 @@ async function live(db,user,path,q,nonce){
  #count:empty{display:none}
  .destination{font-weight:580;min-height:63px}.destination svg:first-child{width:34px;height:34px;padding:7px;background:#ebe9fd;border-radius:11px}
  @media(max-width:700px){nav a{min-height:60px;gap:3px}}
- .shop .onHand{display:block;color:var(--accent);font-weight:600;overflow-wrap:anywhere;margin:4px 0}
+ .purchase{overflow-wrap:anywhere}.purchase small{display:block}.shop .onHand{display:block;color:var(--accent);font-weight:600;overflow-wrap:anywhere;margin:4px 0}
  </style><header><b><img src="/nest-192.png?v=31" alt="" width=38 height=38>PocketNest</b><small>${latest?(Date.now()-Date.parse(latest)>86400000?'Stale · ':'')+'Synced '+stamp(latest)+' AEST':'Private'}</small></header>
  ${shellLinks(path)}
  <main>
@@ -359,7 +359,8 @@ async function live(db,user,path,q,nonce){
  // CORS mode preserves the browser's Origin while keeping the URL private.
  document.addEventListener('submit',async e=>{
  const form=e.target
- if(!form.matches('[data-budget] form[method=post]'))return
+ const move=form.matches('form.move')
+ if(!move&&!form.matches('[data-budget] form[method=post]'))return
  e.preventDefault()
  if(form.hasAttribute('aria-busy'))return
  form.setAttribute('aria-busy','true')
@@ -367,11 +368,12 @@ async function live(db,user,path,q,nonce){
  const controls=[...form.elements]
  controls.forEach(c=>c.disabled=true)
  try{
- const response=await fetch('/live/budgets',{method:'POST',body:data,credentials:'same-origin',cache:'no-store',mode:'cors',referrerPolicy:'no-referrer'})
+ const response=await fetch(move?'/live/groceries':'/live/budgets',{method:'POST',body:data,credentials:'same-origin',cache:'no-store',mode:'cors',referrerPolicy:'no-referrer'})
  if(!form.isConnected)return
  if(response.status===401||response.status===403||response.redirected&&response.headers.get('X-PocketNest')!=='shell25'){
  document.body.replaceChildren();location.reload();return
  }
+ if(move&&response.ok&&!response.redirected){location.reload();return}
  if(response.ok&&response.redirected){
  const next=new URL(response.url)
  if(next.origin===location.origin&&next.pathname==='/live/budgets'){
@@ -386,7 +388,7 @@ async function live(db,user,path,q,nonce){
  form.removeAttribute('aria-busy')
  let note=form.querySelector('[role=alert]')
  if(!note){note=document.createElement('small');note.setAttribute('role','alert');form.append(note)}
- note.textContent=error.stale?'Targets changed. Reload to review.':'Save unconfirmed. Reload to check your target.'
+ note.textContent=move?'Move unconfirmed. Reload and check stock.':error.stale?'Targets changed. Reload to review.':'Save unconfirmed. Reload to check your target.'
  }
  })
  document.addEventListener('reset',e=>{
@@ -714,13 +716,18 @@ async function upcomingView(db,user,q){
  return html+'<small>Up totals include unpaid debits and incoming home loan repayments. Account views can overlap.</small>'
 }
 
+const moveFields=i=>[i.name,i.unit,i.quantity,i.price,i.store,i.source,i.pricedOn,i.done,i.generated]
+async function movePreview(user,i,prior){
+ const bytes=new TextEncoder().encode(JSON.stringify([user,i.scope,i.id,moveFields(i),prior]))
+ return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('')
+}
 async function groceryView(db,user,q){
  const scope=q.get('scope')==='shared'?'shared':'personal'
  const {results:items}=await db.prepare('SELECT * FROM groceries WHERE owner=? AND scope=? ORDER BY done,name COLLATE NOCASE,id').bind(user,scope).all()
  const open=items.filter(i=>!i.done)
  // Checklist quantities are purchase intentions. Meal-generated rows already account for stock.
  const stock=new Map()
- if(open.length){
+ if(items.length){
   const {results}=await db.prepare('SELECT name,unit,quantity FROM pantry WHERE owner=? AND scope=? AND quantity>0 ORDER BY unit').bind(user,scope).all()
   for(const row of results){
    const key=normal(row.name)
@@ -738,6 +745,20 @@ async function groceryView(db,user,q){
  const cost=i=>Math.round(i.quantity*i.price/1000)
  const attr=x=>esc(x).replaceAll('"','&quot;')
  const form=(key,action)=>'<form method=post autocomplete=off action="/live/groceries"><input type=hidden name=scope value="'+scope+'"><input type=hidden name=id value="'+attr(key)+'"><input type=hidden name=action value="'+action+'">'
+ const moves=new Map()
+ for(const i of items.filter(i=>i.done)){
+  const name=normal(i.name),unit=normal(i.unit)
+  const prior=stock.get(name)?.find(r=>r.unit===unit)?.quantity??0
+  const amount=n=>n/1000+' '+esc(unit)
+  if(prior+i.quantity>999999||unit.length>16||!valid(str,name)||!valid(str,unit)){
+   moves.set(i.id,'<small>Check stock and unit before moving.</small>')
+   continue
+  }
+  moves.set(i.id,'<details class=purchase><summary>Move to pantry</summary><b>'+(scope==='shared'?'Shared':'Personal')+' pantry · '+esc(name)+'</b>'+
+   '<small>'+amount(prior)+' + '+amount(i.quantity)+' = '+amount(prior+i.quantity)+'</small><small>Archives this checked item. Only confirm if not already in stock.</small>'+
+   form(i.id,'move').replace('<form ','<form class=move ')+
+   '<input type=hidden name=preview value="'+await movePreview(user,i,prior)+'"><input type=hidden name=confirm value=yes><button>Confirm move</button></form></details>')
+ }
  const field=(label,k,v,opts='maxlength=96')=>'<label>'+label+'<input name='+k+' value="'+attr(v??'')+'" '+opts+'></label>'
  const editor=i=>'<details><summary>'+(i?'Edit item':'+ Add item')+'</summary>'+form(i?.id??crypto.randomUUID(),i?'edit':'add')+
   field('Item','name',i?.name,'required maxlength=96')+field('Quantity','quantity',i?i.quantity/1000:1,'type=number required min=0.001 step=0.001 max=999.999')+
@@ -766,7 +787,7 @@ async function groceryView(db,user,q){
   if(!rows.length)continue
   html+='<h2>'+(done?'Checked off':'To buy')+'</h2><section class="limits shop">'+rows.map(i=>{
    const meta=[i.generated?'Meal plan':'',i.quantity/1000+' '+i.unit,i.price===null?'':cash(i.price)+' per '+i.unit,i.store,i.source,i.pricedOn].filter(Boolean).map(esc).join(' · ')
-   return '<div class=pot><div class=split><b>'+esc(i.name)+'</b><b>'+(i.price===null?'Unpriced':cash(cost(i)))+'</b></div><small>'+meta+'</small>'+availability(i)+'<div class=split>'+form(i.id,done?'restore':'check').replace('<form ','<form class=tick ')+'<button aria-label="'+(done?'Restore ':'Check off ')+attr(i.name)+'">'+(done?'Restore':'Check off')+'</button></form>'+editor(i)+'</div></div>'
+   return '<div class=pot><div class=split><b>'+esc(i.name)+'</b><b>'+(i.price===null?'Unpriced':cash(cost(i)))+'</b></div><small>'+meta+'</small>'+availability(i)+'<div class=split>'+form(i.id,done?'restore':'check').replace('<form ','<form class=tick ')+'<button aria-label="'+(done?'Restore ':'Check off ')+attr(i.name)+'">'+(done?'Restore':'Check off')+'</button></form>'+editor(i)+'</div>'+(moves.get(i.id)||'')+'</div>'
   }).join('')+'</section>'
  }
  return html

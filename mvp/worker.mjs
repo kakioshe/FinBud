@@ -177,7 +177,26 @@ async function saveGrocery(req,db,user){
  const where=' WHERE owner=? AND scope=? AND id=?'
  const args=[user,scope,key]
  let stmt
- if(['check','restore','remove'].includes(action)&&form.size===3){
+ if(action==='move'){
+  if(form.size!==5||get('confirm')!=='yes')return bad()
+  const stale=()=>reply({error:'Purchase or stock changed. Reload and review.'},409)
+  const item=await db.prepare('SELECT * FROM groceries'+where+' AND done=1').bind(...args).first()
+  if(!item)return stale()
+  const name=normal(item.name),unit=normal(item.unit)
+  if(!valid(str,name)||!valid(str,unit)||unit.length>16)return bad()
+  const prior=(await db.prepare('SELECT quantity FROM pantry WHERE owner=? AND scope=? AND name=? AND unit=?').bind(user,scope,name,unit).first())?.quantity??0
+  if(prior+item.quantity>999999||get('preview')!==await movePreview(user,item,prior))return stale()
+  const {results}=await db.prepare("SELECT sql FROM sqlite_schema WHERE name IN ('pantry_moves','move_checked_item','prevent_purchase_replay') AND type IN ('table','trigger') AND ?=1").bind(1).all()
+  const norm=s=>s.replace(/\s+/g,' ').trim()
+  if(!moveDDL.every(sql=>results.some(r=>norm(r.sql)===norm(sql))))return reply({error:'Transfer unavailable'},503)
+  const moved=await db.prepare(`INSERT INTO pantry_moves(owner,scope,item,snapshot,name,unit,quantity,movedAt)
+   SELECT owner,scope,id,${grocerySnapshot},?4,?5,quantity,unixepoch() FROM groceries
+   WHERE owner=?1 AND scope=?2 AND id=?3 AND done=1 AND ${grocerySnapshot}=?6
+   AND coalesce((SELECT quantity FROM pantry WHERE owner=?1 AND scope=?2 AND name=?4 AND unit=?5),0)=?7
+   ON CONFLICT(owner,scope,item) DO NOTHING RETURNING item`)
+   .bind(...args,name,unit,JSON.stringify(moveFields(item)),prior).first()
+  return moved?reply({moved:true}):stale()
+ }else if(['check','restore','remove'].includes(action)&&form.size===3){
   stmt=action==='remove'?db.prepare('DELETE FROM groceries'+where).bind(...args):
    db.prepare('UPDATE groceries SET generated=0,done=?'+where).bind(Number(action==='check'),...args)
  }else if(['add','edit'].includes(action)){
